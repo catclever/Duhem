@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "duhem"
+version = "0.1.0"
+description = "Agent Behavioral Forensics, Failure Attribution & Evaluation Lab for the Descartes/Dalembert Ecosystem"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "modal>=0.64.0",
+    "pyarrow>=14.0.0",
+]
+
+[project.scripts]
+duhem-canary = "duhem.swe_bench.modal_canary:main"
+duhem-batch = "duhem.swe_bench.modal_batch:main"
+
+[tool.setuptools.packages.find]
+include = ["duhem*"]
