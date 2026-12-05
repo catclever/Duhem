@@ -16,6 +16,7 @@ dependencies = [
 [project.scripts]
 duhem-canary = "duhem.swe_bench.modal_canary:main"
 duhem-batch = "duhem.swe_bench.modal_batch:main"
+duhem-forensics = "duhem.forensics.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["duhem*"]
