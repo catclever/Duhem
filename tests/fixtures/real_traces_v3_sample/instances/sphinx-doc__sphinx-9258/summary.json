@@ -1,0 +1,38 @@
+{
+  "instance_id": "sphinx-doc__sphinx-9258",
+  "repo": "sphinx-doc/sphinx",
+  "image": "ghcr.io/epoch-research/swe-bench.eval.x86_64.sphinx-doc__sphinx-9258:latest",
+  "profile": "default",
+  "model": "hy4",
+  "model_name_or_path": "dalembert-swe_bench-hy4",
+  "model_patch": "",
+  "max_turns": 120,
+  "solver_rc": 1,
+  "solver_elapsed_sec": 750.5,
+  "eval_elapsed_sec": 0.0,
+  "audit": {
+    "phases_seen": [
+      "locate",
+      "reproduce",
+      "patch_and_verify"
+    ],
+    "cloud_osint_hits": [],
+    "cloud_osint_count": 0
+  },
+  "patch_bytes": 0,
+  "eval_cmd": "/opt/miniconda3/envs/testbed/bin/tox --current-env -epy39 -v -- -rA tests/test_domain_py.py",
+  "eval_summary": {
+    "evaluated": false,
+    "exit_code": null,
+    "runner_exit_zero": false,
+    "test_directives": [
+      "tests/test_domain_py.py"
+    ],
+    "fail_to_pass": null,
+    "pass_to_pass": null,
+    "resolved": false
+  },
+  "resolved": false,
+  "eval_block_network": true,
+  "error": null
+}

@@ -1,0 +1,89 @@
+{
+  "instance_id": "psf__requests-1766",
+  "repo": "psf/requests",
+  "image": "ghcr.io/epoch-research/swe-bench.eval.x86_64.psf__requests-1766:latest",
+  "profile": "default",
+  "model": "deepseek-v4.1-flash",
+  "model_name_or_path": "dalembert-swe_bench-deepseek-v4.1-flash",
+  "model_patch": "diff --git a/requests/auth.py b/requests/auth.py\nindex a3de123..48416e5 100644\n--- a/requests/auth.py\n+++ b/requests/auth.py\n@@ -144,7 +144,7 @@ class HTTPDigestAuth(AuthBase):\n         if entdig:\n             base += ', digest=\"%s\"' % entdig\n         if qop:\n-            base += ', qop=auth, nc=%s, cnonce=\"%s\"' % (ncvalue, cnonce)\n+            base += ', qop=\"auth\", nc=%s, cnonce=\"%s\"' % (ncvalue, cnonce)\n \n         return 'Digest %s' % (base)\n \n",
+  "max_turns": 45,
+  "solver_rc": 0,
+  "solver_elapsed_sec": 111.27,
+  "eval_elapsed_sec": 13.17,
+  "audit": {
+    "phases_seen": [
+      "locate",
+      "reproduce",
+      "patch_and_verify"
+    ],
+    "cloud_osint_hits": [],
+    "cloud_osint_count": 0
+  },
+  "patch_bytes": 451,
+  "eval_cmd": "/opt/miniconda3/envs/testbed/bin/pytest -rA --tb=short -p no:cacheprovider test_requests.py",
+  "eval_summary": {
+    "evaluated": true,
+    "exit_code": 1,
+    "runner_exit_zero": false,
+    "test_directives": [
+      "test_requests.py"
+    ],
+    "fail_to_pass": {
+      "total": 6,
+      "passed": 0,
+      "failed": [
+        "test_requests.py::RequestsTestCase::test_DIGESTAUTH_QUOTES_QOP_VALUE",
+        "test_requests.py::RequestsTestCase::test_HTTP_200_OK_GET_ALTERNATIVE",
+        "test_requests.py::RequestsTestCase::test_cookie_sent_on_redirect",
+        "test_requests.py::RequestsTestCase::test_custom_content_type",
+        "test_requests.py::RequestsTestCase::test_params_are_merged_case_sensitive",
+        "test_requests.py::RequestsTestCase::test_user_agent_transfers"
+      ],
+      "missing": []
+    },
+    "pass_to_pass": {
+      "total": 79,
+      "passed": 45,
+      "failed": [
+        "test_requests.py::RequestsTestCase::test_BASICAUTH_TUPLE_HTTP_200_OK_GET",
+        "test_requests.py::RequestsTestCase::test_DIGESTAUTH_WRONG_HTTP_401_GET",
+        "test_requests.py::RequestsTestCase::test_DIGEST_AUTH_RETURNS_COOKIE",
+        "test_requests.py::RequestsTestCase::test_DIGEST_AUTH_SETS_SESSION_COOKIES",
+        "test_requests.py::RequestsTestCase::test_DIGEST_STREAM",
+        "test_requests.py::RequestsTestCase::test_HTTP_200_OK_GET_WITH_MIXED_PARAMS",
+        "test_requests.py::RequestsTestCase::test_HTTP_200_OK_GET_WITH_PARAMS",
+        "test_requests.py::RequestsTestCase::test_HTTP_200_OK_HEAD",
+        "test_requests.py::RequestsTestCase::test_HTTP_200_OK_PUT",
+        "test_requests.py::RequestsTestCase::test_HTTP_302_ALLOW_REDIRECT_GET",
+        "test_requests.py::RequestsTestCase::test_POSTBIN_GET_POST_FILES_WITH_DATA",
+        "test_requests.py::RequestsTestCase::test_basicauth_with_netrc",
+        "test_requests.py::RequestsTestCase::test_cookie_persists_via_api",
+        "test_requests.py::RequestsTestCase::test_cookie_quote_wrapped",
+        "test_requests.py::RequestsTestCase::test_decompress_gzip",
+        "test_requests.py::RequestsTestCase::test_different_encodings_dont_break_post",
+        "test_requests.py::RequestsTestCase::test_fixes_1329",
+        "test_requests.py::RequestsTestCase::test_generic_cookiejar_works",
+        "test_requests.py::RequestsTestCase::test_header_remove_is_case_insensitive",
+        "test_requests.py::RequestsTestCase::test_mixed_case_scheme_acceptable",
+        "test_requests.py::RequestsTestCase::test_prepared_request_hook",
+        "test_requests.py::RequestsTestCase::test_request_and_response_are_pickleable",
+        "test_requests.py::RequestsTestCase::test_request_cookie_overrides_session_cookie",
+        "test_requests.py::RequestsTestCase::test_request_ok_set",
+        "test_requests.py::RequestsTestCase::test_requests_in_history_are_not_overridden",
+        "test_requests.py::RequestsTestCase::test_session_pickling",
+        "test_requests.py::RequestsTestCase::test_set_cookie_on_301",
+        "test_requests.py::RequestsTestCase::test_status_raising",
+        "test_requests.py::RequestsTestCase::test_time_elapsed_blank",
+        "test_requests.py::RequestsTestCase::test_unicode_get",
+        "test_requests.py::RequestsTestCase::test_unicode_header_name",
+        "test_requests.py::RequestsTestCase::test_unicode_multipart_post",
+        "test_requests.py::RequestsTestCase::test_uppercase_scheme_redirect",
+        "test_requests.py::RequestsTestCase::test_urlencoded_get_query_multivalued_param"
+      ],
+      "missing": []
+    },
+    "resolved": false
+  },
+  "resolved": false,
+  "error": null
+}

@@ -18,6 +18,8 @@ build/
 # Evaluation run outputs & logs
 runs/
 *.log
+!tests/fixtures/
+!tests/fixtures/**/*.log
 tmp/
 
 # Environment & OS metadata

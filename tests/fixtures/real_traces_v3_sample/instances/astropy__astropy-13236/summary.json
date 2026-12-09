@@ -1,0 +1,52 @@
+{
+  "instance_id": "astropy__astropy-13236",
+  "repo": "astropy/astropy",
+  "image": "ghcr.io/epoch-research/swe-bench.eval.x86_64.astropy__astropy-13236:latest",
+  "profile": "default",
+  "model": "deepseek-v4.1-flash",
+  "model_name_or_path": "dalembert-swe_bench-deepseek-v4.1-flash",
+  "model_patch": "diff --git a/astropy/table/table.py b/astropy/table/table.py\nindex 5afe2127a..cde1dc030 100644\n--- a/astropy/table/table.py\n+++ b/astropy/table/table.py\n@@ -1245,6 +1245,12 @@ class Table:\n                 and isinstance(data, np.ndarray) and len(data.dtype) > 1):\n             data = data.view(NdarrayMixin)\n             data_is_mixin = True\n+            warnings.warn('In the future, structured NumPy arrays will be '\n+                          'added to the table as Column instead of as '\n+                          'NdarrayMixin. To keep the current behavior, wrap '\n+                          'the data in Column before adding it, e.g., '\n+                          't[\\'a\\'] = Column(data).',\n+                          FutureWarning)\n \n         # Get the final column name using precedence.  Some objects may not\n         # have an info attribute. Also avoid creating info as a side effect.\n",
+  "max_turns": 120,
+  "solver_rc": 0,
+  "solver_elapsed_sec": 718.32,
+  "eval_elapsed_sec": 10.97,
+  "audit": {
+    "phases_seen": [
+      "locate",
+      "reproduce",
+      "patch_and_verify"
+    ],
+    "cloud_osint_hits": [],
+    "cloud_osint_count": 0
+  },
+  "patch_bytes": 899,
+  "eval_cmd": "/opt/miniconda3/envs/testbed/bin/pytest -rA --tb=short -o addopts= -p no:cacheprovider -W ignore::DeprecationWarning astropy/table/tests/test_mixin.py astropy/table/tests/test_table.py",
+  "eval_summary": {
+    "evaluated": true,
+    "exit_code": 1,
+    "runner_exit_zero": false,
+    "test_directives": [
+      "astropy/table/tests/test_mixin.py",
+      "astropy/table/tests/test_table.py"
+    ],
+    "fail_to_pass": {
+      "total": 2,
+      "passed": 0,
+      "failed": [
+        "astropy/table/tests/test_mixin.py::test_ndarray_mixin[False]",
+        "astropy/table/tests/test_table.py::test_structured_masked_column"
+      ],
+      "missing": []
+    },
+    "pass_to_pass": {
+      "total": 644,
+      "passed": 644,
+      "failed": [],
+      "missing": []
+    },
+    "resolved": false
+  },
+  "resolved": false,
+  "eval_block_network": true,
+  "error": null
+}

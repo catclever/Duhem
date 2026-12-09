@@ -1,0 +1,38 @@
+{
+  "instance_id": "sympy__sympy-12481",
+  "repo": "sympy/sympy",
+  "image": "ghcr.io/epoch-research/swe-bench.eval.x86_64.sympy__sympy-12481:latest",
+  "profile": "default",
+  "model": "hy4",
+  "model_name_or_path": "dalembert-swe_bench-hy4",
+  "model_patch": "",
+  "max_turns": 120,
+  "solver_rc": 1,
+  "solver_elapsed_sec": 748.9,
+  "eval_elapsed_sec": 0.0,
+  "audit": {
+    "phases_seen": [
+      "locate",
+      "reproduce",
+      "patch_and_verify"
+    ],
+    "cloud_osint_hits": [],
+    "cloud_osint_count": 0
+  },
+  "patch_bytes": 0,
+  "eval_cmd": "PYTHONWARNINGS='ignore::UserWarning,ignore::SyntaxWarning' /opt/miniconda3/envs/testbed/bin/python bin/test -C --verbose sympy/combinatorics/tests/test_permutations.py",
+  "eval_summary": {
+    "evaluated": false,
+    "exit_code": null,
+    "runner_exit_zero": false,
+    "test_directives": [
+      "sympy/combinatorics/tests/test_permutations.py"
+    ],
+    "fail_to_pass": null,
+    "pass_to_pass": null,
+    "resolved": false
+  },
+  "resolved": false,
+  "eval_block_network": true,
+  "error": null
+}

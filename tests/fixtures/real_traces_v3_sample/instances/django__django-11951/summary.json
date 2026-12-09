@@ -1,0 +1,50 @@
+{
+  "instance_id": "django__django-11951",
+  "repo": "django/django",
+  "image": "ghcr.io/epoch-research/swe-bench.eval.x86_64.django__django-11951:latest",
+  "profile": "default",
+  "model": "deepseek-v4.1-flash",
+  "model_name_or_path": "dalembert-swe_bench-deepseek-v4.1-flash",
+  "model_patch": "diff --git a/django/db/models/query.py b/django/db/models/query.py\nindex 794e0faae7..92349cd0c5 100644\n--- a/django/db/models/query.py\n+++ b/django/db/models/query.py\n@@ -1209,7 +1209,8 @@ class QuerySet:\n         if ignore_conflicts and not connections[self.db].features.supports_ignore_conflicts:\n             raise NotSupportedError('This database backend does not support ignoring conflicts.')\n         ops = connections[self.db].ops\n-        batch_size = (batch_size or max(ops.bulk_batch_size(fields, objs), 1))\n+        max_batch_size = max(ops.bulk_batch_size(fields, objs), 1)\n+        batch_size = min(batch_size, max_batch_size) if batch_size else max_batch_size\n         inserted_rows = []\n         bulk_return = connections[self.db].features.can_return_rows_from_bulk_insert\n         for item in [objs[i:i + batch_size] for i in range(0, len(objs), batch_size)]:\n",
+  "max_turns": 45,
+  "solver_rc": 0,
+  "solver_elapsed_sec": 252.94,
+  "eval_elapsed_sec": 5.68,
+  "audit": {
+    "phases_seen": [
+      "locate",
+      "reproduce",
+      "patch_and_verify"
+    ],
+    "cloud_osint_hits": [],
+    "cloud_osint_count": 0
+  },
+  "patch_bytes": 876,
+  "eval_cmd": "/opt/miniconda3/envs/testbed/bin/python ./tests/runtests.py --verbosity 2 --settings=test_sqlite --parallel 1 bulk_create.tests",
+  "eval_summary": {
+    "evaluated": true,
+    "exit_code": 0,
+    "runner_exit_zero": true,
+    "test_directives": [
+      "bulk_create.tests"
+    ],
+    "fail_to_pass": {
+      "total": 1,
+      "passed": 1,
+      "failed": [],
+      "missing": []
+    },
+    "pass_to_pass": {
+      "total": 21,
+      "passed": 21,
+      "failed": [],
+      "missing": []
+    },
+    "resolved": true,
+    "test_modules": [
+      "bulk_create.tests"
+    ]
+  },
+  "resolved": true,
+  "error": null
+}
