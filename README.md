@@ -1,8 +1,24 @@
 # Duhem
 
-**Agent Behavioral Forensics, Failure Attribution & Evaluation Lab** for the Descartes / Dalembert / EnginEdge ecosystem.
+**Agent Behavioral Forensics, Failure Attribution & Evaluation Lab** for the [Descartes](https://github.com/catclever/Descartes) / [Dalembert](https://github.com/catclever/Dalembert) / [EnginEdge](https://github.com/catclever/EnginEdge) ecosystem.
 
-Named after **Pierre Duhem**'s thesis on experimental attribution: an observed benchmark failure never tests core model reasoning in isolation—it jointly tests the reasoning model alongside its auxiliary harness, tool affordances, and execution dynamics. **Duhem** separates genuine reasoning limitations from auxiliary harness and behavioral pathologies across real-world software engineering evaluations.
+Named after **Pierre Duhem**'s thesis on experimental attribution: an observed benchmark failure never tests core model reasoning in isolation—it jointly tests the reasoning model alongside its auxiliary harness, tool affordances, and execution dynamics. **Duhem** serves as the independent evaluation harness and behavioral microscope decoupled from the cloud agent under test (**[Dalembert](https://github.com/catclever/Dalembert)**).
+
+## Baseline Benchmarks (SWE-bench Verified, v3 Harness)
+
+Stratified evaluation (`--stratified --seed 42`, `profile=default`, `max_turns=120`, `agent_timeout=720s`) driving live **[Dalembert](https://github.com/catclever/Dalembert)** (`wss://dalembert-production.up.railway.app`) + **[EnginEdge](https://github.com/catclever/EnginEdge)** inside clean Modal Cloud Sandboxes:
+
+| Model | Scope | Pass@1 (Raw) | Effective / Diagnostic Finding | Report |
+| :--- | :--- | :---: | :--- | :--- |
+| **`deepseek-v4.1-flash`** | 12-Repo Stratified (`12`) | **75.0% (`9/12`)** | `9/11` (`81.8%`) excl. `psf__requests-1766` (`SWE-bench#701`); `0` git-archaeology attempts | [2026-11 Baseline Report](reports/2026-11_swe_bench_verified_v3_baseline.md) |
+| **`deepseek-v4.1-flash`** | 12-Repo × 2 Tasks (`24`) | **70.8% (`17/24`)** | `17/23` (`73.9%`) valid-sample (`18/24` Gold-equivalent); `psf__requests-5414` passes `131/131` | [2026-11 Baseline Report](reports/2026-11_swe_bench_verified_v3_baseline.md) |
+| **`hy4`** | 12-Repo Stratified (`12`) | **41.7% (`5/12`)** | **`5/5` (`100%`)** when emitting a patch; all `7` failures were `720s` zero-edit timeouts (`122` git-archaeology hits across `8/12` tasks) | [2026-11 Baseline Report](reports/2026-11_swe_bench_verified_v3_baseline.md) |
+
+## Ecosystem Integration
+
+- **System Under Test**: **[Dalembert](https://github.com/catclever/Dalembert)** (Ruby Cloud Brain + 3-stage `SweBenchWorkflow` state machine deployed on Railway)
+- **Edge Executor**: **[EnginEdge](https://github.com/catclever/EnginEdge)** (Rust sandboxed CLI & AST/MCP runtime mounted inside Solver Sandboxes)
+- **Evaluation & Forensics**: **Duhem** runs black-box Modal Cloud solver/evaluator sandboxes against Dalembert's WebSocket hub and analyzes saved trajectories without coupling Python benchmark dependencies into Dalembert's Ruby codebase.
 
 ## Architecture & Directory Layout
 
@@ -10,21 +26,29 @@ Named after **Pierre Duhem**'s thesis on experimental attribution: an observed b
 Duhem/
 ├── duhem/
 │   ├── swe_bench/     # Multi-repo SWE-bench Verified specs, graders, Modal canary & batch runners
-│   ├── forensics/     # Layer 1: Offline trajectory forensics & 6 behavioral pathology classifiers
+│   ├── forensics/     # Layer 1: Offline trajectory forensics & 6 behavioral pathology classifiers (`P1`-`P6`)
 │   └── probes/        # Layer 2: Curated behavioral stress-probe suites
+├── reports/           # Versioned benchmark baselines & behavioral attribution reports
 ├── tests/             # Stdlib-only offline unit test suite (zero live Modal/network dependency)
 └── runs/              # Git-ignored evaluation checkpoints, patches, logs, and batch reports
 ```
 
-- **Stdlib-First Offline Core**: Evaluation specs (`eval_specs.py`), output graders across all 12 `SWE-bench_Verified` Python repositories, trajectory forensics, and unit tests run cleanly on Python 3.9+ standard library without requiring live Modal or `pyarrow` installations.
+- **Stdlib-First Offline Core**: Evaluation specs (`eval_specs.py`), output graders across all 12 `SWE-bench_Verified` Python repositories, trajectory forensics (`duhem-forensics`), and unit tests run cleanly on Python 3.9+ standard library without requiring live Modal or `pyarrow` installations.
 - **Zero-Extra-Bill Modal Guardrail**: Live sandbox runners enforce `BillingCircuitBreaker` (`Billed Cost == $0.00` and `--max-budget-usd` cap) pre-run, pre-dispatch per instance, and post-run.
 
-## Offline Unit Tests
+## Offline Unit Tests & Trajectory Forensics
 
 From the repository root (requires only Python 3.9+ stdlib):
 
 ```bash
+# Run offline unit tests
 python3 -m unittest discover -s tests -v
+
+# Run Layer 1 offline trajectory forensics over a saved cohort
+python3 -m duhem.forensics.cli analyze runs/batches/swe_verified_12repos_hy4_s42_v3
+python3 -m duhem.forensics.cli compare \
+  runs/batches/swe_verified_12repos_ds_s42 \
+  runs/batches/swe_verified_12repos_hy4_s42_v3
 ```
 
 ## PVE Execution & Zero-LLM Re-Evaluation (`/root/Projects/Duhem`)
