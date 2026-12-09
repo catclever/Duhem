@@ -201,6 +201,9 @@ class InstanceTrace:
     source_dir: str = ""
     phase_first_turn: dict[str, int] = field(default_factory=dict)
     solver_timed_out: bool = False
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
 
     def to_dict(self, *, include_raw_logs: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -237,6 +240,9 @@ class InstanceTrace:
             "eval_line_count": len(self.eval_lines),
             "tool_events": [ev.to_dict() for ev in self.tool_events],
             "turn_count_observed": self.turn_count_observed,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens,
             "source_dir": self.source_dir,
         }
         if include_raw_logs:
@@ -292,6 +298,9 @@ class CohortReport:
     per_repo: dict[str, dict[str, Any]]
     counterfactuals: dict[str, Any]
     autopsies: list[InstanceAutopsy] = field(default_factory=list)
+    probe_suite: str | None = None
+    probe_categories: dict[str, Any] = field(default_factory=dict)
+    token_usage: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -303,5 +312,10 @@ class CohortReport:
             "pathology_pareto": [dict(row) for row in self.pathology_pareto],
             "per_repo": {repo: dict(stats) for repo, stats in self.per_repo.items()},
             "counterfactuals": dict(self.counterfactuals),
+            "probe_suite": self.probe_suite,
+            "probe_categories": {
+                cat: dict(stats) for cat, stats in self.probe_categories.items()
+            },
+            "token_usage": dict(self.token_usage) if self.token_usage is not None else None,
             "autopsies": [a.to_dict() for a in self.autopsies],
         }

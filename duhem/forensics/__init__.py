@@ -34,7 +34,7 @@ from duhem.forensics.schemas import (
     ResolvedSubtag,
     ToolEvent,
 )
-from duhem.forensics.trace_parser import parse_instance_dir
+from duhem.forensics.trace_parser import parse_instance_dir, parse_token_usage
 
 __all__: list[str] = [
     "AttributionVerdict",
@@ -56,6 +56,7 @@ __all__: list[str] = [
     "load_cohort_traces",
     "load_instance_trace",
     "parse_instance_dir",
+    "parse_token_usage",
     "render_cohort_markdown",
     "render_comparison_markdown",
     "render_instance_inspection",

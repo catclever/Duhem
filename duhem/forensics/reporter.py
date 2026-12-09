@@ -36,7 +36,11 @@ def _infer_cohort_name(cohort_dir: Path, explicit_name: str | None) -> str:
     return cohort_dir.name
 
 
-def analyze_cohort(cohort_dir: Path, cohort_name: str | None = None) -> CohortReport:
+def analyze_cohort(
+    cohort_dir: Path,
+    cohort_name: str | None = None,
+    probe_suite: str | None = None,
+) -> CohortReport:
     """Load all traces in `cohort_dir`, classify each, and build an aggregated `CohortReport`."""
     resolved_dir = Path(cohort_dir).expanduser().resolve()
     traces = load_cohort_traces(resolved_dir)
@@ -157,6 +161,83 @@ def analyze_cohort(cohort_dir: Path, cohort_name: str | None = None) -> CohortRe
         "salvage_candidate_ids": salvage_ids,
     }
 
+    probe_suite_name: str | None = None
+    probe_categories: dict[str, Any] = {}
+    if probe_suite:
+        from duhem.probes.registry import load_probe_suite
+
+        suite_obj = load_probe_suite(probe_suite)
+        probe_suite_name = suite_obj.name
+        autopsy_by_id = {a.instance_id: a for a in autopsies}
+        cat_order = list(suite_obj.categories.keys())
+        for probe in suite_obj.probes:
+            if probe.category not in cat_order:
+                cat_order.append(probe.category)
+        for cat in cat_order:
+            cat_probes = [p for p in suite_obj.probes if p.category == cat]
+            matched = [
+                autopsy_by_id[p.instance_id]
+                for p in cat_probes
+                if p.instance_id in autopsy_by_id
+            ]
+            resolved_c = sum(
+                1 for a in matched if a.verdict == AttributionVerdict.RESOLVED.value
+            )
+            infra_c = sum(
+                1 for a in matched if a.verdict == AttributionVerdict.INFRA_FAULT.value
+            )
+            aux_c = sum(
+                1
+                for a in matched
+                if a.verdict == AttributionVerdict.AUXILIARY_PATHOLOGY.value
+            )
+            core_c = sum(
+                1
+                for a in matched
+                if a.verdict == AttributionVerdict.CORE_REASONING_MISS.value
+            )
+            present_n = len(matched)
+            non_infra_c = present_n - infra_c
+            probe_categories[cat] = {
+                "total": len(cat_probes),
+                "present": present_n,
+                "resolved": resolved_c,
+                "infra_fault": infra_c,
+                "auxiliary_pathology": aux_c,
+                "core_reasoning_miss": core_c,
+                "pass_at_1": round(resolved_c / present_n, 4) if present_n > 0 else 0.0,
+                "clean_pass_at_1": (
+                    round(resolved_c / non_infra_c, 4) if non_infra_c > 0 else 0.0
+                ),
+                "instance_ids": [a.instance_id for a in matched],
+            }
+
+    token_traces = [
+        t
+        for t in traces
+        if t.total_tokens is not None
+        or t.prompt_tokens is not None
+        or t.completion_tokens is not None
+    ]
+    token_usage: dict[str, Any] | None = None
+    if token_traces:
+        inst_with_tokens = len(token_traces)
+        prompt_sum = sum(t.prompt_tokens or 0 for t in token_traces)
+        completion_sum = sum(t.completion_tokens or 0 for t in token_traces)
+        total_sum = sum(
+            t.total_tokens
+            if t.total_tokens is not None
+            else ((t.prompt_tokens or 0) + (t.completion_tokens or 0))
+            for t in token_traces
+        )
+        token_usage = {
+            "instances_with_tokens": inst_with_tokens,
+            "prompt_tokens": prompt_sum,
+            "completion_tokens": completion_sum,
+            "total_tokens": total_sum,
+            "avg_total_tokens": round(total_sum / inst_with_tokens, 1),
+        }
+
     return CohortReport(
         cohort_name=name,
         cohort_dir=str(resolved_dir),
@@ -167,6 +248,9 @@ def analyze_cohort(cohort_dir: Path, cohort_name: str | None = None) -> CohortRe
         per_repo=per_repo,
         counterfactuals=counterfactuals,
         autopsies=autopsies,
+        probe_suite=probe_suite_name,
+        probe_categories=probe_categories,
+        token_usage=token_usage,
     )
 
 
@@ -193,8 +277,18 @@ def render_cohort_markdown(report: CohortReport) -> str:
             f"**Clean Pass@1 (excl. Infra)**: **{ _fmt_pct(vc['RESOLVED'], non_infra) }** "
             f"({vc['RESOLVED']}/{non_infra})"
         ),
-        "",
-        "## 1. Duhem 4-Bucket Attribution",
+    ]
+    if report.token_usage is not None:
+        tu = report.token_usage
+        lines.append(
+            f"- **Token Usage**: `{tu['total_tokens']:,}` total "
+            f"(`prompt={tu['prompt_tokens']:,}`, `completion={tu['completion_tokens']:,}`, "
+            f"avg=`{tu['avg_total_tokens']:,.1f}` across `{tu['instances_with_tokens']}/{total}` instances)"
+        )
+    lines.extend(
+        [
+            "",
+            "## 1. Duhem 4-Bucket Attribution",
         "",
         "| Verdict | Count | Share of Total | Share of Non-Infra | Subtags / Breakdown |",
         "| :--- | ---: | ---: | ---: | :--- |",
@@ -225,7 +319,8 @@ def render_cohort_markdown(report: CohortReport) -> str:
         "",
         "| Code | Slug | Causal Rank | Primary Hits | Total Hits | Exemplar IDs |",
         "| :--- | :--- | ---: | ---: | ---: | :--- |",
-    ]
+        ]
+    )
 
     for row in report.pathology_pareto:
         ex_str = ", ".join(f"`{iid}`" for iid in row["exemplar_ids"]) or "-"
@@ -268,15 +363,45 @@ def render_cohort_markdown(report: CohortReport) -> str:
     else:
         lines.append("| _None_ | 0 | 0 | 0 | 0 | 0 | 0.0% | 0.0% |")
 
-    lines.extend(
-        [
-            "",
-            "## 5. Per-Instance Autopsy Table",
-            "",
-            "| Instance ID | Repository | Verdict | Subtag | Primary | All Pathologies | Patch Bytes | F2P | P2P | Phases |",
-            "| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :---: | :---: | :--- |",
-        ]
-    )
+    if report.probe_categories:
+        suite_label = report.probe_suite or "probe_suite"
+        lines.extend(
+            [
+                "",
+                f"## Probe Suite Breakdown ({suite_label})",
+                "",
+                "| Category | Present / Total | Resolved | Infra Fault | Auxiliary Pathology | Core Reasoning Miss | Pass@1 | Clean Pass@1 |",
+                "| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for cat, st in report.probe_categories.items():
+            lines.append(
+                f"| `{cat}` | {st['present']}/{st['total']} | {st['resolved']} | {st['infra_fault']} | "
+                f"{st['auxiliary_pathology']} | {st['core_reasoning_miss']} | "
+                f"{st['pass_at_1'] * 100:.1f}% | {st['clean_pass_at_1'] * 100:.1f}% |"
+            )
+
+    has_tokens = report.token_usage is not None
+    if has_tokens:
+        lines.extend(
+            [
+                "",
+                "## 5. Per-Instance Autopsy Table",
+                "",
+                "| Instance ID | Repository | Verdict | Subtag | Primary | All Pathologies | Patch Bytes | F2P | P2P | Total Tokens | Phases |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :---: | :---: | ---: | :--- |",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "",
+                "## 5. Per-Instance Autopsy Table",
+                "",
+                "| Instance ID | Repository | Verdict | Subtag | Primary | All Pathologies | Patch Bytes | F2P | P2P | Phases |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :---: | :---: | :--- |",
+            ]
+        )
 
     if report.autopsies:
         for a in report.autopsies:
@@ -286,21 +411,36 @@ def render_cohort_markdown(report: CohortReport) -> str:
             f2p_str = f"{m.get('f2p_passed', 0)}/{m.get('f2p_total', 0)}"
             p2p_str = f"{m.get('p2p_passed', 0)}/{m.get('p2p_total', 0)}"
             phases_str = " -> ".join(m.get("phases_seen") or []) or "-"
-            lines.append(
-                f"| `{a.instance_id}` | `{a.repo}` | `{a.verdict}` | `{a.subtag}` | "
-                f"`{primary}` | {all_p} | {m.get('patch_bytes', 0)} | "
-                f"{f2p_str} | {p2p_str} | {phases_str} |"
-            )
+            if has_tokens:
+                tok_val = m.get("total_tokens")
+                tok_str = f"{tok_val:,}" if tok_val is not None else "-"
+                lines.append(
+                    f"| `{a.instance_id}` | `{a.repo}` | `{a.verdict}` | `{a.subtag}` | "
+                    f"`{primary}` | {all_p} | {m.get('patch_bytes', 0)} | "
+                    f"{f2p_str} | {p2p_str} | {tok_str} | {phases_str} |"
+                )
+            else:
+                lines.append(
+                    f"| `{a.instance_id}` | `{a.repo}` | `{a.verdict}` | `{a.subtag}` | "
+                    f"`{primary}` | {all_p} | {m.get('patch_bytes', 0)} | "
+                    f"{f2p_str} | {p2p_str} | {phases_str} |"
+                )
     else:
-        lines.append("| _None_ | - | - | - | - | - | 0 | 0/0 | 0/0 | - |")
+        if has_tokens:
+            lines.append("| _None_ | - | - | - | - | - | 0 | 0/0 | 0/0 | - | - |")
+        else:
+            lines.append("| _None_ | - | - | - | - | - | 0 | 0/0 | 0/0 | - |")
 
     lines.append("")
     return "\n".join(lines)
 
 
-def compare_cohorts(cohort_dirs: list[Path]) -> dict[str, Any]:
+def compare_cohorts(
+    cohort_dirs: list[Path],
+    probe_suite: str | None = None,
+) -> dict[str, Any]:
     """Compare attribution verdicts and P1..P6 pathology rates across multiple cohorts."""
-    reports = [analyze_cohort(Path(d)) for d in cohort_dirs]
+    reports = [analyze_cohort(Path(d), probe_suite=probe_suite) for d in cohort_dirs]
     cohort_rows: list[dict[str, Any]] = []
 
     for rep in reports:
@@ -323,6 +463,8 @@ def compare_cohorts(cohort_dirs: list[Path]) -> dict[str, Any]:
                 "pathology_primary_counts": primary_map,
                 "pathology_total_counts": total_map,
                 "counterfactuals": dict(rep.counterfactuals),
+                "probe_categories": dict(rep.probe_categories),
+                "token_usage": dict(rep.token_usage) if rep.token_usage is not None else None,
             }
         )
 
@@ -352,8 +494,26 @@ def compare_cohorts(cohort_dirs: list[Path]) -> dict[str, Any]:
                 for code in CAUSAL_PRECEDENCE_ORDER
             },
         }
+        if first.get("probe_categories") and last.get("probe_categories"):
+            deltas["probe_category_deltas"] = {
+                cat: {
+                    "present_delta": last["probe_categories"][cat]["present"]
+                    - first["probe_categories"][cat]["present"],
+                    "resolved_delta": last["probe_categories"][cat]["resolved"]
+                    - first["probe_categories"][cat]["resolved"],
+                    "pass_at_1_delta": round(
+                        last["probe_categories"][cat]["pass_at_1"]
+                        - first["probe_categories"][cat]["pass_at_1"],
+                        4,
+                    ),
+                }
+                for cat in first["probe_categories"]
+                if cat in last["probe_categories"]
+            }
 
+    resolved_suite = reports[0].probe_suite if reports else probe_suite
     return {
+        "probe_suite": resolved_suite,
         "cohorts": cohort_rows,
         "deltas": deltas,
     }
@@ -438,6 +598,65 @@ def render_comparison_markdown(comparison: dict[str, Any]) -> str:
             f"{cf.get('salvage_candidate_count', 0)} |"
         )
 
+    probe_cats_sample = next(
+        (c.get("probe_categories") for c in cohorts if c.get("probe_categories")),
+        None,
+    )
+    if probe_cats_sample:
+        suite_label = comparison.get("probe_suite") or "probe_suite"
+        cat_hdr = " | ".join(f"`{n}` (Res/Pres)" for n in names)
+        cat_sep = " | ".join(":---:" for _ in names)
+        cat_delta_hdr = " | Delta (Res / Pass@1)" if deltas else ""
+        cat_delta_sep = " | :---:" if deltas else ""
+        lines.extend(
+            [
+                "",
+                f"## Probe Suite Breakdown ({suite_label})",
+                "",
+                f"| Category | Suite Tasks | {cat_hdr}{cat_delta_hdr} |",
+                f"| :--- | ---: | {cat_sep}{cat_delta_sep} |",
+            ]
+        )
+        cat_deltas = deltas.get("probe_category_deltas") or {}
+        for cat, first_st in probe_cats_sample.items():
+            cells = []
+            for c in cohorts:
+                st = (c.get("probe_categories") or {}).get(cat) or {}
+                res_n = st.get("resolved", 0)
+                pres_n = st.get("present", 0)
+                p1_pct = st.get("pass_at_1", 0.0) * 100
+                cells.append(f"{res_n}/{pres_n} ({p1_pct:.1f}%)")
+            row_str = f"| `{cat}` | {first_st.get('total', 0)} | " + " | ".join(cells)
+            if deltas:
+                cd = cat_deltas.get(cat)
+                if cd is not None:
+                    row_str += f" | {cd['resolved_delta']:+d} / {cd['pass_at_1_delta'] * 100:+.1f}pp"
+                else:
+                    row_str += " | -"
+            row_str += " |"
+            lines.append(row_str)
+
+    if any(c.get("token_usage") is not None for c in cohorts):
+        lines.extend(
+            [
+                "",
+                "## Token Usage Comparison",
+                "",
+                "| Cohort | Instances w/ Tokens | Prompt Tokens | Completion Tokens | Total Tokens | Avg Total Tokens |",
+                "| :--- | :---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for c in cohorts:
+            tu = c.get("token_usage")
+            if tu is None:
+                lines.append(f"| `{c['cohort_name']}` | 0/{c['total_instances']} | - | - | - | - |")
+            else:
+                lines.append(
+                    f"| `{c['cohort_name']}` | {tu['instances_with_tokens']}/{c['total_instances']} | "
+                    f"{tu['prompt_tokens']:,} | {tu['completion_tokens']:,} | "
+                    f"{tu['total_tokens']:,} | {tu['avg_total_tokens']:,.1f} |"
+                )
+
     lines.append("")
     return "\n".join(lines)
 
@@ -467,8 +686,17 @@ def render_instance_inspection(autopsy: InstanceAutopsy, trace: InstanceTrace) -
             f"- **Eval Grading**: `evaluated={trace.eval_evaluated}`, `resolved={trace.resolved}`, "
             f"`F2P={trace.f2p_passed}/{trace.f2p_total}`, `P2P={trace.p2p_passed}/{trace.p2p_total}`"
         ),
-        "",
     ]
+    if (
+        trace.total_tokens is not None
+        or trace.prompt_tokens is not None
+        or trace.completion_tokens is not None
+    ):
+        lines.append(
+            f"- **Token Usage**: `total={trace.total_tokens}`, "
+            f"`prompt={trace.prompt_tokens}`, `completion={trace.completion_tokens}`"
+        )
+    lines.append("")
 
     if autopsy.infra_reasons:
         lines.append("## Infrastructure Fault Reasons")

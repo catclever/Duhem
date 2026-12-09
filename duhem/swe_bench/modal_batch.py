@@ -38,6 +38,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 try:
+    from duhem.probes import get_probe_category_map, get_probe_instance_ids
     from duhem.swe_bench import eval_specs
     from duhem.swe_bench.modal_canary import (
         DEFAULT_ENGINEDGE_BIN,
@@ -300,18 +301,26 @@ def parse_repo_spec(repo_arg: str | list[str] | None) -> list[str]:
     return deduped
 
 
+_DEFAULT_LIMIT_SENTINEL: Any = object()
+
+
 def select_instances(
     dataset: list[dict[str, Any]],
     *,
     instances: str | list[str] | None = None,
     repos: str | list[str] | None = None,
+    probe_suite: str | None = None,
+    probe_category: str | list[str] | None = None,
     stratified: bool = False,
     seed: int = 42,
-    limit: int | None = 10,
+    limit: int | None = _DEFAULT_LIMIT_SENTINEL,
 ) -> list[dict[str, Any]]:
     """
     Filter and deterministically sample SWE-bench instances.
 
+    When `probe_suite` is given, filters to the suite's ordered instance IDs
+    (optionally filtered by `probe_category` and/or intersected with `instances`),
+    and defaults `limit` to `None` (selecting all suite instances) unless explicitly set.
     When `stratified=True`, each distinct repo's sorted instances are shuffled using
     `random.Random(seed)` and selected round-robin across sorted repo names up to `limit`.
     """
@@ -320,14 +329,33 @@ def select_instances(
 
     candidates = [normalize_instance_row(r) for r in dataset]
 
-    if instance_ids:
+    if probe_suite:
+        probe_ids = get_probe_instance_ids(probe_suite, categories=probe_category)
+        by_id = {str(r["instance_id"]): r for r in candidates}
+        if instance_ids:
+            explicit_set = set(instance_ids)
+            target_ids = [iid for iid in probe_ids if iid in explicit_set]
+        else:
+            target_ids = probe_ids
+        candidates = [by_id[iid] for iid in target_ids if iid in by_id]
+    elif probe_category:
+        raise ValueError("--probe-category requires --probe-suite to be specified")
+    elif instance_ids:
         by_id = {str(r["instance_id"]): r for r in candidates}
         candidates = [by_id[iid] for iid in instance_ids if iid in by_id]
 
     if repo_filters:
         candidates = [r for r in candidates if eval_specs.infer_repo(r) in repo_filters]
 
-    effective_limit = limit if (limit is not None and limit > 0) else len(candidates)
+    resolved_limit: int | None
+    if limit is _DEFAULT_LIMIT_SENTINEL:
+        resolved_limit = None if probe_suite else 10
+    else:
+        resolved_limit = limit
+
+    effective_limit = (
+        resolved_limit if (resolved_limit is not None and resolved_limit > 0) else len(candidates)
+    )
     if effective_limit == 0 or not candidates:
         return []
 
@@ -421,10 +449,29 @@ def render_dry_run_table(
     batch_dir: Path,
     resume: bool = True,
     retry_errors: bool = False,
+    probe_suite: str | None = None,
+    probe_category: str | list[str] | None = None,
 ) -> str:
     """Format a preview table of selected instances for `--dry-run` without touching Modal."""
-    headers = ("instance_id", "repo", "primary_image", "eval_cmd", "resume_status")
-    rows: list[tuple[str, str, str, str, str]] = []
+    probe_cat_map: dict[str, str] = {}
+    if probe_suite:
+        try:
+            probe_cat_map = get_probe_category_map(probe_suite)
+        except (FileNotFoundError, ValueError):
+            probe_cat_map = {}
+
+    if probe_suite:
+        headers: tuple[str, ...] = (
+            "instance_id",
+            "repo",
+            "probe_category",
+            "primary_image",
+            "eval_cmd",
+            "resume_status",
+        )
+    else:
+        headers = ("instance_id", "repo", "primary_image", "eval_cmd", "resume_status")
+    rows: list[tuple[str, ...]] = []
 
     for inst in selected:
         iid = str(inst["instance_id"])
@@ -441,7 +488,12 @@ def render_dry_run_table(
         status_label = _resolve_resume_status_label(
             summary_path, resume=resume, retry_errors=retry_errors
         )
-        rows.append((iid, repo, primary_image, eval_cmd, status_label))
+        if probe_suite:
+            rows.append(
+                (iid, repo, probe_cat_map.get(iid, "-"), primary_image, eval_cmd, status_label)
+            )
+        else:
+            rows.append((iid, repo, primary_image, eval_cmd, status_label))
 
     widths = [len(h) for h in headers]
     for r in rows:
@@ -452,8 +504,13 @@ def render_dry_run_table(
         return " | ".join(col.ljust(widths[i]) for i, col in enumerate(cols))
 
     sep = "-+-".join("-" * w for w in widths)
+    suite_suffix = ""
+    if probe_suite:
+        suite_suffix = f", probe_suite={probe_suite}"
+        if probe_category:
+            suite_suffix += f", probe_category={probe_category}"
     lines = [
-        f"Dry-Run Batch Preview ({len(rows)} instances) -> {batch_dir}",
+        f"Dry-Run Batch Preview ({len(rows)} instances{suite_suffix}) -> {batch_dir}",
         fmt_row(headers),
         sep,
     ]
@@ -472,6 +529,8 @@ def _build_batch_summary_dict(
     resumed_ids: set[str],
     elapsed_sec: float,
     billing_state: dict[str, Any],
+    probe_suite: str | None = None,
+    probe_category: str | list[str] | None = None,
 ) -> dict[str, Any]:
     ordered_completed: list[dict[str, Any]] = []
     for inst in selected_instances:
@@ -560,7 +619,7 @@ def _build_batch_summary_dict(
             }
         )
 
-    return {
+    summary_payload: dict[str, Any] = {
         "batch_name": batch_name,
         "profile": profile,
         "model": model,
@@ -581,6 +640,11 @@ def _build_batch_summary_dict(
         "billing": billing_state,
         "instances": instance_rows,
     }
+    if probe_suite:
+        summary_payload["probe_suite"] = probe_suite
+    if probe_category:
+        summary_payload["probe_category"] = probe_category
+    return summary_payload
 
 
 def render_markdown_report(batch_summary: dict[str, Any]) -> str:
@@ -602,14 +666,22 @@ def render_markdown_report(batch_summary: dict[str, Any]) -> str:
         "| Metric | Value |",
         "| :--- | :--- |",
         f"| Profile / Model | `{batch_summary['profile']}` / `{batch_summary['model']}` |",
-        f"| Selected / Completed | {batch_summary['selected_count']} / {batch_summary['completed_count']} (resumed: {batch_summary['resumed_count']}, halted: {batch_summary['halted_count']}) |",
-        f"| Evaluated | {batch_summary['evaluated_count']} |",
-        f"| Resolved | **{batch_summary['resolved_count']}** |",
-        f"| Pass@1 (Completed) | **{batch_summary['pass_at_1'] * 100:.1f}%** ({batch_summary['resolved_count']}/{batch_summary['completed_count']}) |",
-        f"| Errors | {batch_summary['error_count']} |",
-        f"| Cloud OSINT Violations | {batch_summary['cloud_osint_violations']} |",
-        f"| Batch Elapsed (s) | {batch_summary['elapsed_sec']:.2f}s |",
-        "",
+    ]
+    if batch_summary.get("probe_suite"):
+        suite_str = f"`{batch_summary['probe_suite']}`"
+        if batch_summary.get("probe_category"):
+            suite_str += f" (`{batch_summary['probe_category']}`)"
+        lines.append(f"| Probe Suite | {suite_str} |")
+    lines.extend(
+        [
+            f"| Selected / Completed | {batch_summary['selected_count']} / {batch_summary['completed_count']} (resumed: {batch_summary['resumed_count']}, halted: {batch_summary['halted_count']}) |",
+            f"| Evaluated | {batch_summary['evaluated_count']} |",
+            f"| Resolved | **{batch_summary['resolved_count']}** |",
+            f"| Pass@1 (Completed) | **{batch_summary['pass_at_1'] * 100:.1f}%** ({batch_summary['resolved_count']}/{batch_summary['completed_count']}) |",
+            f"| Errors | {batch_summary['error_count']} |",
+            f"| Cloud OSINT Violations | {batch_summary['cloud_osint_violations']} |",
+            f"| Batch Elapsed (s) | {batch_summary['elapsed_sec']:.2f}s |",
+            "",
         "## Billing Guardrail Status",
         "",
         "| Guardrail Field | Value |",
@@ -626,7 +698,8 @@ def render_markdown_report(batch_summary: dict[str, Any]) -> str:
         "",
         "| Repository | Completed | Evaluated | Resolved | Errors | Pass@1 |",
         "| :--- | ---: | ---: | ---: | ---: | ---: |",
-    ]
+        ]
+    )
 
     per_repo = batch_summary.get("per_repo") or {}
     if per_repo:
@@ -678,6 +751,8 @@ def _write_batch_artifacts(
     resumed_ids: set[str],
     elapsed_sec: float,
     billing_state: dict[str, Any],
+    probe_suite: str | None = None,
+    probe_category: str | list[str] | None = None,
 ) -> dict[str, Any]:
     batch_dir.mkdir(parents=True, exist_ok=True)
 
@@ -715,6 +790,8 @@ def _write_batch_artifacts(
         resumed_ids=resumed_ids,
         elapsed_sec=elapsed_sec,
         billing_state=billing_state,
+        probe_suite=probe_suite,
+        probe_category=probe_category,
     )
     (batch_dir / "batch_summary.json").write_text(
         json.dumps(batch_summary, indent=2, ensure_ascii=False),
@@ -806,6 +883,8 @@ def run_batch(
     billing_fetcher: Callable[[], str] | None = None,
     dispatch_stagger_sec: float | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
+    probe_suite: str | None = None,
+    probe_category: str | list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Run a batch of SWE-bench instances with checkpoint resume, bounded concurrency,
@@ -889,6 +968,8 @@ def run_batch(
             resumed_ids=resumed_ids,
             elapsed_sec=time.time() - t_start,
             billing_state=breaker.to_dict(),
+            probe_suite=probe_suite,
+            probe_category=probe_category,
         )
 
     if pending_instances and app is None:
@@ -917,6 +998,8 @@ def run_batch(
         resumed_ids=resumed_ids,
         elapsed_sec=time.time() - t_start,
         billing_state=breaker.to_dict(),
+        probe_suite=probe_suite,
+        probe_category=probe_category,
     )
 
     def _run_re_eval_instance(inst: dict[str, Any], inst_dir: Path, iid: str, repo: str, inst_eval_block_network: bool) -> dict[str, Any]:
@@ -1108,6 +1191,8 @@ def run_batch(
                 resumed_ids=resumed_ids,
                 elapsed_sec=time.time() - t_start,
                 billing_state=breaker.to_dict(),
+                probe_suite=probe_suite,
+                probe_category=probe_category,
             )
 
     def _worker_loop() -> None:
@@ -1174,7 +1259,23 @@ def run_batch(
         resumed_ids=resumed_ids,
         elapsed_sec=time.time() - t_start,
         billing_state=breaker.to_dict(),
+        probe_suite=probe_suite,
+        probe_category=probe_category,
     )
+
+
+class _TrackLimitAction(argparse.Action):
+    """Store `--limit` value while recording whether `--limit` was explicitly supplied."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        setattr(namespace, self.dest, values)
+        setattr(namespace, "_limit_explicit", True)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -1202,6 +1303,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Comma-separated repository filter (e.g. django/django,pytest-dev/pytest)",
     )
     parser.add_argument(
+        "--probe-suite",
+        default=None,
+        help="Layer 2 curated probe suite manifest name (e.g. v1_stress_12)",
+    )
+    parser.add_argument(
+        "--probe-category",
+        default=None,
+        help="Optional comma-separated category filter for --probe-suite",
+    )
+    parser.add_argument(
         "--stratified",
         action="store_true",
         help="Round-robin deterministic stratified sampling across repositories",
@@ -1216,7 +1327,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--limit",
         type=int,
         default=10,
-        help="Maximum number of instances to select (default: 10)",
+        action=_TrackLimitAction,
+        help="Maximum number of instances to select (default: 10, or unlimited when --probe-suite is used without explicit --limit)",
     )
     parser.add_argument(
         "--concurrency",
@@ -1314,14 +1426,22 @@ def main(argv: list[str] | None = None) -> int:
     else:
         batch_dir = default_batch_dir(batch_name)
 
+    effective_limit = (
+        args.limit
+        if (args.probe_suite is None or getattr(args, "_limit_explicit", False))
+        else None
+    )
+
     dataset = load_swebench_dataset(Path(args.parquet_path))
     selected = select_instances(
         dataset,
         instances=args.instances,
         repos=args.repo,
+        probe_suite=args.probe_suite,
+        probe_category=args.probe_category,
         stratified=args.stratified,
         seed=args.seed,
-        limit=args.limit,
+        limit=effective_limit,
     )
 
     if args.dry_run:
@@ -1331,6 +1451,8 @@ def main(argv: list[str] | None = None) -> int:
             batch_dir=batch_dir,
             resume=args.resume,
             retry_errors=args.retry_errors,
+            probe_suite=args.probe_suite,
+            probe_category=args.probe_category,
         )
         print(preview)
         return 0
@@ -1362,6 +1484,8 @@ def main(argv: list[str] | None = None) -> int:
         allow_eval_network=args.allow_eval_network,
         allow_network_repos=args.allow_network_repos,
         strict_offline_eval=args.strict_offline_eval,
+        probe_suite=args.probe_suite,
+        probe_category=args.probe_category,
     )
 
     print("\n=== BATCH SUMMARY ===")

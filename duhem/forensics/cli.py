@@ -55,6 +55,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional explicit cohort display name",
     )
+    p_analyze.add_argument(
+        "--probe-suite",
+        default=None,
+        help="Optional Layer 2 probe suite name (e.g. v1_stress_12) for category breakdown",
+    )
 
     # compare
     p_compare = subparsers.add_parser(
@@ -75,6 +80,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--out-json",
         default=None,
         help="Optional output JSON file path",
+    )
+    p_compare.add_argument(
+        "--probe-suite",
+        default=None,
+        help="Optional Layer 2 probe suite name (e.g. v1_stress_12) for category breakdown",
     )
 
     # inspect
@@ -104,7 +114,11 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         print(f"ERROR: Cohort directory not found: {cohort_dir}", file=sys.stderr)
         return 1
 
-    report = analyze_cohort(cohort_dir, cohort_name=args.name)
+    report = analyze_cohort(
+        cohort_dir,
+        cohort_name=args.name,
+        probe_suite=args.probe_suite,
+    )
     md_text = render_cohort_markdown(report)
     json_text = json.dumps(report.to_dict(), indent=2, ensure_ascii=False) + "\n"
 
@@ -140,7 +154,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             print(f"ERROR: Cohort directory not found: {p}", file=sys.stderr)
             return 1
 
-    comparison = compare_cohorts(cohort_paths)
+    comparison = compare_cohorts(cohort_paths, probe_suite=args.probe_suite)
     md_text = render_comparison_markdown(comparison)
 
     if args.out:

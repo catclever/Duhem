@@ -1038,6 +1038,9 @@ def _compute_metrics(
         "p2p_passed": trace.p2p_passed,
         "p2p_total": trace.p2p_total,
         "p2p_failed_count": len(trace.p2p_failed),
+        "prompt_tokens": trace.prompt_tokens,
+        "completion_tokens": trace.completion_tokens,
+        "total_tokens": trace.total_tokens,
     }
 
 

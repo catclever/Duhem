@@ -239,6 +239,110 @@ def parse_turn_count(stdout_lines: list[str], stderr_lines: list[str]) -> int:
     return max_turn
 
 
+def _coerce_non_bool_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.isdigit():
+            return int(stripped)
+    return None
+
+
+def _extract_token_field(mapping: dict[str, Any], *keys: str) -> int | None:
+    for key in keys:
+        if key in mapping:
+            val = _coerce_non_bool_int(mapping[key])
+            if val is not None:
+                return val
+    return None
+
+
+def parse_token_usage(
+    stdout_lines: list[str],
+    stderr_lines: list[str],
+) -> tuple[int | None, int | None, int | None]:
+    """
+    Aggregate `(prompt_tokens, completion_tokens, total_tokens)` across `[TOKEN_USAGE]`
+    or `"type"/"event": "token_usage"` telemetry lines in solver logs.
+
+    Returns `(None, None, None)` when no valid token telemetry events exist (legacy logs).
+    """
+    found_any = False
+    saw_prompt = False
+    saw_completion = False
+    prompt_sum = 0
+    completion_sum = 0
+    total_sum = 0
+
+    for raw_line in stdout_lines + stderr_lines:
+        clean_line = eval_specs.strip_ansi(raw_line).strip()
+        if not clean_line:
+            continue
+        if "[Tool Call]" in clean_line or "[Tool Result]" in clean_line or "[Thought]" in clean_line:
+            continue
+
+        has_marker = "[token_usage]" in clean_line.lower()
+        obj = _try_extract_json_obj(clean_line)
+        is_json_token_event = False
+        if obj is not None:
+            evt_type = str(obj.get("type") or obj.get("event") or "").strip().lower()
+            is_json_token_event = evt_type == "token_usage"
+
+        if not has_marker and not is_json_token_event:
+            continue
+
+        p_val: int | None = None
+        c_val: int | None = None
+        t_val: int | None = None
+
+        if obj is not None:
+            usage_obj = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+            p_val = _extract_token_field(usage_obj, "prompt_tokens", "input_tokens")
+            if p_val is None:
+                p_val = _extract_token_field(obj, "prompt_tokens", "input_tokens")
+            c_val = _extract_token_field(usage_obj, "completion_tokens", "output_tokens")
+            if c_val is None:
+                c_val = _extract_token_field(obj, "completion_tokens", "output_tokens")
+            t_val = _extract_token_field(usage_obj, "total_tokens")
+            if t_val is None:
+                t_val = _extract_token_field(obj, "total_tokens")
+
+        if p_val is None and c_val is None and t_val is None and has_marker:
+            # Key=value fallback for non-JSON [TOKEN_USAGE] lines
+            m_p = re.search(r"\b(?:prompt_tokens|input_tokens)\s*[:=]\s*(\d+)", clean_line, re.IGNORECASE)
+            m_c = re.search(r"\b(?:completion_tokens|output_tokens)\s*[:=]\s*(\d+)", clean_line, re.IGNORECASE)
+            m_t = re.search(r"\btotal_tokens\s*[:=]\s*(\d+)", clean_line, re.IGNORECASE)
+            p_val = int(m_p.group(1)) if m_p else None
+            c_val = int(m_c.group(1)) if m_c else None
+            t_val = int(m_t.group(1)) if m_t else None
+
+        if p_val is None and c_val is None and t_val is None:
+            continue
+
+        rec_total = t_val if t_val is not None else ((p_val or 0) + (c_val or 0))
+        found_any = True
+        if p_val is not None:
+            saw_prompt = True
+            prompt_sum += p_val
+        if c_val is not None:
+            saw_completion = True
+            completion_sum += c_val
+        total_sum += rec_total
+
+    if not found_any:
+        return None, None, None
+    return (
+        prompt_sum if saw_prompt else None,
+        completion_sum if saw_completion else None,
+        total_sum,
+    )
+
+
 def _try_extract_json_obj(line: str) -> dict[str, Any] | None:
     start = line.find("{")
     end = line.rfind("}")
@@ -672,6 +776,9 @@ def parse_instance_dir(
     error_val = str(error_raw) if error_raw else None
 
     solver_timed_out = detect_solver_timeout(solver_rc, stdout_lines, stderr_lines, error_val)
+    prompt_tokens, completion_tokens, total_tokens = parse_token_usage(
+        stdout_lines, stderr_lines
+    )
 
     return InstanceTrace(
         instance_id=instance_id,
@@ -710,5 +817,8 @@ def parse_instance_dir(
         eval_lines=eval_lines,
         tool_events=tool_events,
         turn_count_observed=turn_count_observed,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
         source_dir=str(instance_dir),
     )

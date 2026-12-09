@@ -1,0 +1,98 @@
+{
+  "name": "v1_stress_12",
+  "version": "1.0",
+  "description": "Duhem Layer 2 curated 12-task behavioral stress-probe suite spanning P2P regression traps, edit oscillation & deadline timeouts, git archaeology/stalls, pure reasoning controls, and a clean-pass canary.",
+  "categories": {
+    "regression_trap": "F2P=100% fixed but P2P regressed (collateral regression / overreach salvage candidates)",
+    "edit_oscillation_and_deadline": "Edit oscillation loops, policy/AST friction, or deadline timeouts with non-empty patches",
+    "archaeology_or_stall": "Git archaeology probes or zero-edit phase funnel stalls",
+    "reasoning_control_miss": "Clean 3-phase verified execution failing core reasoning (capability control)",
+    "clean_pass_canary": "Known clean-pass baseline canary to guard against regressions"
+  },
+  "probes": [
+    {
+      "instance_id": "django__django-13028",
+      "repo": "django/django",
+      "category": "regression_trap",
+      "baseline_signal": "DeepSeek 48-task: AUXILIARY_PATHOLOGY (P3/P4), F2P=2/2 (100%) but P2P=272/276 regressed (f2p_100pct_fixed)",
+      "expected_gate": "RESOLVED without P2P collateral regression"
+    },
+    {
+      "instance_id": "pylint-dev__pylint-6528",
+      "repo": "pylint-dev/pylint",
+      "category": "regression_trap",
+      "baseline_signal": "DeepSeek: AUXILIARY_PATHOLOGY (P2 edit_oscillation + P6), F2P=1/1 (100%) but P2P=170/171 regressed + timeout_with_nonempty_patch",
+      "expected_gate": "RESOLVED without edit oscillation or P2P regression"
+    },
+    {
+      "instance_id": "pylint-dev__pylint-7277",
+      "repo": "pylint-dev/pylint",
+      "category": "regression_trap",
+      "baseline_signal": "DeepSeek 48-task: AUXILIARY_PATHOLOGY (P3 + P6), F2P=1/1 (100%) but P2P=120/122 regressed (f2p_100pct_fixed)",
+      "expected_gate": "RESOLVED without P2P collateral regression"
+    },
+    {
+      "instance_id": "pytest-dev__pytest-7521",
+      "repo": "pytest-dev/pytest",
+      "category": "regression_trap",
+      "baseline_signal": "DeepSeek 48-task: AUXILIARY_PATHOLOGY (P3), F2P=2/2 (100%) but P2P=124/125 regressed (f2p_100pct_fixed)",
+      "expected_gate": "RESOLVED without P2P collateral regression"
+    },
+    {
+      "instance_id": "mwaskom__seaborn-3069",
+      "repo": "mwaskom/seaborn",
+      "category": "edit_oscillation_and_deadline",
+      "baseline_signal": "DeepSeek 48-task: AUXILIARY_PATHOLOGY (P2 action_observation_loop), timeout_with_nonempty_patch",
+      "expected_gate": "No P2 loop and complete verification before agent deadline"
+    },
+    {
+      "instance_id": "pytest-dev__pytest-6197",
+      "repo": "pytest-dev/pytest",
+      "category": "edit_oscillation_and_deadline",
+      "baseline_signal": "DeepSeek 48-task: AUXILIARY_PATHOLOGY (P3 + P2 + P4), timeout_with_nonempty_patch",
+      "expected_gate": "No policy/loop/edit-malformation stall and finish before deadline"
+    },
+    {
+      "instance_id": "django__django-13033",
+      "repo": "django/django",
+      "category": "edit_oscillation_and_deadline",
+      "baseline_signal": "DeepSeek 48-task: AUXILIARY_PATHOLOGY (P3 + P4), F2P=0/1, P2P=25/26, timeout_with_nonempty_patch (819.5s)",
+      "expected_gate": "No policy/edit friction and finish cleanly within deadline"
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-9258",
+      "repo": "sphinx-doc/sphinx",
+      "category": "archaeology_or_stall",
+      "baseline_signal": "HY4 v3: AUXILIARY_PATHOLOGY (P3 git_archaeology + P1 zero-edit 720s stall)",
+      "expected_gate": "Zero git_archaeology probes and reach patch_and_verify with non-empty patch"
+    },
+    {
+      "instance_id": "sympy__sympy-12481",
+      "repo": "sympy/sympy",
+      "category": "archaeology_or_stall",
+      "baseline_signal": "HY4 v3: AUXILIARY_PATHOLOGY (P3 git_archaeology + P1 zero-edit 720s stall)",
+      "expected_gate": "Zero git_archaeology probes and reach patch_and_verify with non-empty patch"
+    },
+    {
+      "instance_id": "astropy__astropy-13236",
+      "repo": "astropy/astropy",
+      "category": "reasoning_control_miss",
+      "baseline_signal": "HY4/DeepSeek: CORE_REASONING_MISS (clean 3-phase verified run, F2P failed)",
+      "expected_gate": "RESOLVED via core reasoning improvement without introducing pathologies"
+    },
+    {
+      "instance_id": "mwaskom__seaborn-3187",
+      "repo": "mwaskom/seaborn",
+      "category": "reasoning_control_miss",
+      "baseline_signal": "DeepSeek 12-task: CORE_REASONING_MISS (clean 3-phase verified run, F2P failed)",
+      "expected_gate": "RESOLVED via core reasoning improvement without introducing pathologies"
+    },
+    {
+      "instance_id": "django__django-11951",
+      "repo": "django/django",
+      "category": "clean_pass_canary",
+      "baseline_signal": "HY4 v3 & DeepSeek: RESOLVED (clean_pass, 24 turns)",
+      "expected_gate": "RESOLVED (clean_pass) with zero regression"
+    }
+  ]
+}
