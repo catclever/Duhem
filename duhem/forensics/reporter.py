@@ -248,7 +248,7 @@ def render_cohort_markdown(report: CohortReport) -> str:
             "| Counterfactual Signal | Count | Instance IDs |",
             "| :--- | ---: | :--- |",
             f"| `f2p_100pct_fixed` (bug fixed, P2P regressed / unresolved) | {cf.get('f2p_100pct_fixed_count', 0)} | {f2p_ids_str} |",
-            f"| `timeout_with_nonempty_patch` (`solver_rc=124` & `patch_bytes>0`) | {cf.get('timeout_with_nonempty_patch_count', 0)} | {to_ids_str} |",
+            f"| `timeout_with_nonempty_patch` (`solver_timed_out` / `solver_rc=124` & `patch_bytes>0`) | {cf.get('timeout_with_nonempty_patch_count', 0)} | {to_ids_str} |",
             f"| `salvage_candidate` (union of above) | {cf.get('salvage_candidate_count', 0)} | {salv_ids_str} |",
             "",
             "## 4. Per-Repository Breakdown",
@@ -452,13 +452,15 @@ def render_instance_inspection(autopsy: InstanceAutopsy, trace: InstanceTrace) -
         f"- **Model / Profile**: `{trace.model or '-'}` / `{trace.profile or '-'}`",
         f"- **Verdict**: **`{autopsy.verdict}`** (`{autopsy.subtag}`)",
         f"- **Primary Pathology**: `{autopsy.primary_pathology or '-'}` (`{autopsy.primary_slug or '-'}`)",
-        f"- **Solver RC / Elapsed**: `{trace.solver_rc}` / `{trace.solver_elapsed_sec:.2f}s`",
+        f"- **Solver RC / Timed Out / Elapsed**: `{trace.solver_rc}` / `{autopsy.metrics.get('solver_timed_out', trace.solver_timed_out)}` / `{trace.solver_elapsed_sec:.2f}s`",
         f"- **Patch Bytes / Touched Files**: `{trace.patch_bytes}` / `{len(trace.touched_files)}`",
         f"- **Phases Seen**: `{' -> '.join(trace.phases_seen) if trace.phases_seen else 'none'}`",
         (
             f"- **Turns Observed / Max**: `{trace.turn_count_observed}` / `{trace.max_turns}` | "
             f"**Tool Events**: `{len(trace.tool_events)}` "
             f"(rejected: `{autopsy.metrics.get('rejected_tool_count', 0)}`, "
+            f"minor_policy: `{autopsy.metrics.get('minor_policy_rejections', 0)}`, "
+            f"git_archaeology: `{autopsy.metrics.get('git_archaeology_count', 0)}`, "
             f"cloud OSINT: `{trace.cloud_osint_count}`)"
         ),
         (

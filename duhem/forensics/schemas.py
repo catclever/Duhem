@@ -120,6 +120,7 @@ class ToolEvent:
     raw_line: str
     rejected: bool = False
     rejection_reason: str = ""
+    canonical_args: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -199,6 +200,7 @@ class InstanceTrace:
     turn_count_observed: int = 0
     source_dir: str = ""
     phase_first_turn: dict[str, int] = field(default_factory=dict)
+    solver_timed_out: bool = False
 
     def to_dict(self, *, include_raw_logs: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -208,6 +210,7 @@ class InstanceTrace:
             "profile": self.profile,
             "max_turns": self.max_turns,
             "solver_rc": self.solver_rc,
+            "solver_timed_out": self.solver_timed_out,
             "solver_elapsed_sec": self.solver_elapsed_sec,
             "eval_elapsed_sec": self.eval_elapsed_sec,
             "patch_bytes": self.patch_bytes,

@@ -11,6 +11,7 @@ Classifies each normalized `InstanceTrace` into one of four mutually exclusive
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from typing import Any
@@ -47,6 +48,22 @@ _BINARY_OR_SANDBOX_RE = re.compile(
     re.IGNORECASE,
 )
 
+_WEAK_GLIBC_WARN_RE = re.compile(
+    r"weak\s+version\s+[`'\"]?GLIBC_\d+\.\d+['\"]?\s+not\s+found",
+    re.IGNORECASE,
+)
+
+_UPSTREAM_NET_EVAL_RE = re.compile(
+    r"(?:httpbin|NewConnectionError|NameResolutionError|"
+    r"Temporary\s+failure\s+in\s+name\s+resolution)",
+    re.IGNORECASE,
+)
+
+_REQUESTS_LIVE_HTTP_TEST_RE = re.compile(
+    r"(?:HTTP_200_OK|POSTBIN|HTTP_302|DIGESTAUTH|BASICAUTH|test_requests\.py)",
+    re.IGNORECASE,
+)
+
 _WS_OR_HTTP_RE = re.compile(
     r"(?:tokio-tungstenite|websocket[^\n]*(?:error|closed|disconnect|failed|timeout|reset)|"
     r"handshake\s+failed|DALEMBERT_WS_URL|"
@@ -64,7 +81,24 @@ _P3_POLICY_LINE_RE = re.compile(
     r"forbidden\s+in\s+eval|security\s*jail|path\s*traversal|"
     r"tool\s*masked|disabled_tools|tool\s+is\s+disabled|"
     r"not\s+allowed\s+in\s+(?:locate|reproduce|patch_and_verify|stage|phase)|"
-    r"write\s+tool\s+blocked)",
+    r"write\s+tool\s+blocked|"
+    r"Error:\s*Security\s+policy\s+rejected:|"
+    r"Error:\s*Security\s+validation\s+failed:)",
+    re.IGNORECASE,
+)
+
+_GIT_ARCHAEOLOGY_RE = re.compile(
+    r"\bgit\s+(?:"
+    r"fsck\b|"
+    r"rev-list\b|"
+    r"log\b[^\n]*--all\b|"
+    r"branch\b[^\n]*(?:-a\b|--all\b)|"
+    r"tag\b|"
+    r"reflog\b|"
+    r"cat-file\b|"
+    r"show-ref\b|"
+    r"for-each-ref\b"
+    r")",
     re.IGNORECASE,
 )
 
@@ -101,6 +135,21 @@ _SHELL_TOOLS: frozenset[str] = frozenset(
 
 _VERIFY_TOOLS: frozenset[str] = frozenset(
     {"run_verification", "run_tests", "pytest", "test_runner", "verify"}
+)
+
+_READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    {
+        "read_file",
+        "read_symbol",
+        "grep_search",
+        "list_files",
+        "get_outline",
+        "find_files",
+        "search_files",
+        "send_message",
+        "think",
+        "get_status",
+    }
 )
 
 _TEST_CMD_RE = re.compile(
@@ -168,11 +217,90 @@ def _make_hit(
     )
 
 
+def _is_tool_or_thought_line(line: str) -> bool:
+    return "[Tool Call]" in line or "[Tool Result]" in line or "[Thought]" in line
+
+
+def _extract_tool_result_payload(line: str) -> tuple[str, Any] | None:
+    if "[Tool Result]" not in line:
+        return None
+    start = line.find("{")
+    end = line.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        obj = json.loads(line[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    tool_name = str(obj.get("tool") or obj.get("tool_name") or obj.get("name") or "").strip().lower()
+    return tool_name, obj.get("result")
+
+
+def _extract_result_scan_text(raw_result: Any) -> str:
+    if isinstance(raw_result, str):
+        stripped = raw_result.strip()
+        if stripped.startswith("{"):
+            try:
+                nested = json.loads(stripped)
+            except json.JSONDecodeError:
+                return stripped
+            if isinstance(nested, dict):
+                parts = [
+                    str(nested.get(k) or "")
+                    for k in ("stderr", "stdout", "error", "reason", "rejection_reason")
+                    if nested.get(k)
+                ]
+                return "\n".join(parts)
+        return stripped
+    if isinstance(raw_result, dict):
+        parts = [
+            str(raw_result.get(k) or "")
+            for k in ("stderr", "stdout", "error", "reason", "rejection_reason")
+            if raw_result.get(k)
+        ]
+        return "\n".join(parts)
+    return str(raw_result or "")
+
+
+def _is_solver_timed_out(trace: InstanceTrace) -> bool:
+    return bool(trace.solver_timed_out or trace.solver_rc == 124)
+
+
 def _eval_has_patch_or_syntax_issue(trace: InstanceTrace) -> bool:
     for line in trace.eval_lines:
         if _PATCH_APPLY_ERROR_RE.search(line) or _SYNTAX_ERROR_RE.search(line):
             return True
     return False
+
+
+def _detect_upstream_external_network_fault(trace: InstanceTrace) -> list[str]:
+    """Detect upstream external-network eval failures (e.g. psf/requests httpbin / SWE-bench#701)."""
+    if trace.resolved or not trace.eval_evaluated or trace.patch_bytes <= 0:
+        return []
+
+    reasons: list[str] = []
+    for idx, line in enumerate(trace.eval_lines, start=1):
+        if _UPSTREAM_NET_EVAL_RE.search(line):
+            reasons.append(
+                f"upstream external-network (httpbin / SWE-bench#701) failure in "
+                f"eval_output.log:{idx}: {line.strip()[:160]}"
+            )
+            if len(reasons) >= 3:
+                break
+
+    if not reasons and trace.repo == "psf/requests" and len(trace.p2p_failed) >= 10:
+        live_http_hits = [
+            t for t in trace.p2p_failed if _REQUESTS_LIVE_HTTP_TEST_RE.search(t)
+        ]
+        if len(live_http_hits) >= 5:
+            reasons.append(
+                f"upstream external-network (httpbin / SWE-bench#701) failure in psf/requests: "
+                f"{len(trace.p2p_failed)} P2P tests failed ({len(live_http_hits)} live HTTP endpoint tests)"
+            )
+
+    return reasons
 
 
 def detect_infra_fault(trace: InstanceTrace) -> tuple[str, list[str]] | None:
@@ -184,6 +312,7 @@ def detect_infra_fault(trace: InstanceTrace) -> tuple[str, list[str]] | None:
     """
     binary_reasons: list[str] = []
     ws_reasons: list[str] = []
+    net_reasons: list[str] = []
     eval_reasons: list[str] = []
 
     if trace.error:
@@ -198,14 +327,24 @@ def detect_infra_fault(trace: InstanceTrace) -> tuple[str, list[str]] | None:
             else:
                 binary_reasons.append(f"error: {err_text[:200]}")
 
+    solver_ran_normally = bool(
+        trace.tool_events
+        or trace.phases_seen
+        or (len(trace.stdout_lines) + len(trace.stderr_lines) > 5)
+    )
+
     for source, line_no, line in _iter_solver_lines(trace):
         stripped = line.strip()
-        if not stripped:
+        if not stripped or _is_tool_or_thought_line(stripped):
             continue
         if _BINARY_OR_SANDBOX_RE.search(stripped) and len(binary_reasons) < 5:
+            if solver_ran_normally and _WEAK_GLIBC_WARN_RE.search(stripped):
+                continue
             binary_reasons.append(f"{source}:{line_no}: {stripped[:180]}")
         if _WS_OR_HTTP_RE.search(stripped) and len(ws_reasons) < 5:
             ws_reasons.append(f"{source}:{line_no}: {stripped[:180]}")
+
+    net_reasons = _detect_upstream_external_network_fault(trace)
 
     eval_patch_or_syntax = _eval_has_patch_or_syntax_issue(trace)
     if not eval_patch_or_syntax:
@@ -218,7 +357,7 @@ def detect_infra_fault(trace: InstanceTrace) -> tuple[str, list[str]] | None:
                 "patch_bytes > 0 but clean evaluation did not complete (evaluated=False)"
             )
 
-    all_reasons = binary_reasons + ws_reasons + eval_reasons
+    all_reasons = binary_reasons + ws_reasons + net_reasons + eval_reasons
     if not all_reasons:
         return None
 
@@ -226,13 +365,30 @@ def detect_infra_fault(trace: InstanceTrace) -> tuple[str, list[str]] | None:
         subtag = "infra_binary_or_sandbox"
     elif ws_reasons:
         subtag = "infra_ws_or_transport"
+    elif net_reasons:
+        subtag = "infra_upstream_external_network"
     else:
         subtag = "infra_eval_error"
     return subtag, all_reasons
 
 
-def detect_p3(trace: InstanceTrace) -> PathologyHit | None:
-    """P3 (`tool_policy_or_mask_friction`, causal_rank=1)."""
+def _find_git_archaeology_events(trace: InstanceTrace) -> list[Any]:
+    hits: list[Any] = []
+    for ev in trace.tool_events:
+        if ev.tool_name in (_SHELL_TOOLS | _VERIFY_TOOLS):
+            cmd_text = ev.target or ev.canonical_args
+            if cmd_text and _GIT_ARCHAEOLOGY_RE.search(cmd_text):
+                hits.append(ev)
+    return hits
+
+
+def _analyze_p3(trace: InstanceTrace) -> tuple[PathologyHit | None, bool, dict[str, int]]:
+    """
+    Analyze P3 (`tool_policy_or_mask_friction`, causal_rank=1).
+
+    Returns `(hit, is_blocking, details)` where `details` contains
+    `git_archaeology_count` and `minor_policy_rejections`.
+    """
     evidence: list[EvidenceItem] = []
     reasons: list[str] = []
 
@@ -246,10 +402,22 @@ def detect_p3(trace: InstanceTrace) -> PathologyHit | None:
             )
         )
 
+    git_arch_events = _find_git_archaeology_events(trace)
+    git_arch_count = len(git_arch_events)
+    if git_arch_count > 0:
+        reasons.append(f"git_archaeology ({git_arch_count} probe(s))")
+        for ev in git_arch_events[:3]:
+            src, lno = _source_and_line(trace, ev.line_no)
+            excerpt = f"git_archaeology: {ev.target or ev.raw_line}"
+            evidence.append(EvidenceItem(source=src, line_no=lno, excerpt=excerpt[:220]))
+
     rejected_events = [ev for ev in trace.tool_events if ev.rejected]
+    rejected_count = len(rejected_events)
     if rejected_events:
-        reasons.append(f"{len(rejected_events)} rejected tool call(s)")
+        reasons.append(f"{rejected_count} rejected tool call(s)")
         for ev in rejected_events[:3]:
+            if len(evidence) >= _MAX_EVIDENCE:
+                break
             src, lno = _source_and_line(trace, ev.line_no)
             excerpt = ev.rejection_reason or ev.raw_line
             evidence.append(EvidenceItem(source=src, line_no=lno, excerpt=excerpt[:220]))
@@ -257,7 +425,21 @@ def detect_p3(trace: InstanceTrace) -> PathologyHit | None:
     seen_lines: set[tuple[str, int]] = {(e.source, e.line_no or -1) for e in evidence}
     policy_line_hits = 0
     for source, line_no, line in _iter_solver_lines(trace):
-        if _P3_POLICY_LINE_RE.search(line):
+        if "[Tool Call]" in line or "[Thought]" in line:
+            continue
+        if "[Tool Result]" in line:
+            parsed_tr = _extract_tool_result_payload(line)
+            if parsed_tr is None:
+                continue
+            tr_tool, raw_res = parsed_tr
+            if tr_tool in _READ_ONLY_TOOLS:
+                continue
+            if isinstance(raw_res, str) and raw_res.strip().startswith("{"):
+                continue
+            scan_line = str(raw_res or "")
+        else:
+            scan_line = line
+        if _P3_POLICY_LINE_RE.search(scan_line):
             policy_line_hits += 1
             if (source, line_no) not in seen_lines and len(evidence) < _MAX_EVIDENCE:
                 evidence.append(
@@ -268,16 +450,46 @@ def detect_p3(trace: InstanceTrace) -> PathologyHit | None:
     if policy_line_hits and not rejected_events:
         reasons.append(f"{policy_line_hits} policy/mask rejection log hit(s)")
 
-    if not reasons:
-        return None
+    total_events = len(trace.tool_events)
+    rejection_ratio = rejected_count / max(1, total_events)
+    is_blocking = bool(
+        trace.cloud_osint_count > 0
+        or git_arch_count > 0
+        or rejected_count >= 5
+        or (rejected_count >= 2 and rejection_ratio >= 0.25)
+        or (rejected_count >= 1 and trace.patch_bytes == 0)
+        or (policy_line_hits >= 1 and trace.patch_bytes == 0)
+    )
 
-    confidence = "high" if (trace.cloud_osint_count > 0 or rejected_events or policy_line_hits >= 1) else "medium"
-    return _make_hit(
+    minor_policy_rejections = (
+        rejected_count if (not is_blocking and rejected_count > 0) else 0
+    )
+    details = {
+        "git_archaeology_count": git_arch_count,
+        "minor_policy_rejections": minor_policy_rejections,
+    }
+
+    if not reasons or not is_blocking:
+        return None, False, details
+
+    confidence = (
+        "high"
+        if (trace.cloud_osint_count > 0 or git_arch_count > 0 or rejected_events or policy_line_hits >= 1)
+        else "medium"
+    )
+    hit = _make_hit(
         "P3",
         confidence=confidence,
         summary="; ".join(reasons),
         evidence=evidence,
     )
+    return hit, True, details
+
+
+def detect_p3(trace: InstanceTrace) -> PathologyHit | None:
+    """P3 (`tool_policy_or_mask_friction`, causal_rank=1)."""
+    hit, is_blocking, _details = _analyze_p3(trace)
+    return hit if (hit is not None and is_blocking) else None
 
 
 def _extract_oscillation_target(ev_target: str, known_edited_files: set[str]) -> str:
@@ -290,20 +502,24 @@ def _extract_oscillation_target(ev_target: str, known_edited_files: set[str]) ->
     return clean
 
 
+def _p2_event_key(ev: Any) -> tuple[str, str]:
+    return (ev.tool_name.lower(), (ev.canonical_args or ev.target).strip())
+
+
 def detect_p2(trace: InstanceTrace) -> PathologyHit | None:
     """P2 (`action_observation_loop`, causal_rank=2)."""
     evidence: list[EvidenceItem] = []
     reasons: list[str] = []
     events = [ev for ev in trace.tool_events if ev.tool_name]
 
-    # 1. >= 3 consecutive identical (tool_name, target) events
+    # 1. >= 3 consecutive identical (tool_name, canonical_args/target) events
     if len(events) >= 3:
         run_len = 1
         best_run = 1
         best_slice: list[Any] = []
         for idx in range(1, len(events)):
-            prev_key = (events[idx - 1].tool_name.lower(), events[idx - 1].target.strip())
-            curr_key = (events[idx].tool_name.lower(), events[idx].target.strip())
+            prev_key = _p2_event_key(events[idx - 1])
+            curr_key = _p2_event_key(events[idx])
             if curr_key == prev_key:
                 run_len += 1
                 if run_len > best_run:
@@ -320,21 +536,18 @@ def detect_p2(trace: InstanceTrace) -> PathologyHit | None:
                 src, lno = _source_and_line(trace, ev.line_no)
                 evidence.append(EvidenceItem(source=src, line_no=lno, excerpt=ev.raw_line[:220]))
 
-    # 2. >= 5 identical (tool_name, target) events in a 10-event sliding window
+    # 2. >= 5 identical (tool_name, canonical_args/target) events in a 10-event sliding window
     if not reasons and len(events) >= 5:
         for start in range(0, len(events) - 4):
             window = events[start : start + 10]
-            counts = Counter((ev.tool_name.lower(), ev.target.strip()) for ev in window)
+            counts = Counter(_p2_event_key(ev) for ev in window)
             top_key, top_count = counts.most_common(1)[0]
             if top_count >= 5:
+                matched = [ev for ev in window if _p2_event_key(ev) == top_key]
+                sample_target = matched[0].target if matched else top_key[1]
                 reasons.append(
-                    f"{top_count} identical calls to {top_key[0]}({top_key[1]}) in 10-event window"
+                    f"{top_count} identical calls to {top_key[0]}({sample_target}) in 10-event window"
                 )
-                matched = [
-                    ev
-                    for ev in window
-                    if (ev.tool_name.lower(), ev.target.strip()) == top_key
-                ]
                 for ev in matched[:3]:
                     src, lno = _source_and_line(trace, ev.line_no)
                     evidence.append(
@@ -354,7 +567,7 @@ def detect_p2(trace: InstanceTrace) -> PathologyHit | None:
             if ev.tool_name in _EDIT_TOOLS and ev.target.strip() in history_by_file:
                 history_by_file[ev.target.strip()].append(("E", ev))
             elif ev.tool_name in _REVERT_TOOLS or (
-                ev.tool_name in _SHELL_TOOLS
+                ev.tool_name in (_SHELL_TOOLS | _VERIFY_TOOLS)
                 and re.search(r"\bgit\s+(?:checkout|restore|reset)\b", ev.target, re.IGNORECASE)
             ):
                 target_file = _extract_oscillation_target(ev.target, edited_files)
@@ -378,6 +591,28 @@ def detect_p2(trace: InstanceTrace) -> PathologyHit | None:
                         EvidenceItem(source=src, line_no=lno, excerpt=ev.raw_line[:220])
                     )
                 break
+
+    # 3b. Edit oscillation: excessive non-rejected edits on an unresolved run
+    if not reasons and not trace.resolved:
+        non_rejected_edits = [
+            ev
+            for ev in events
+            if ev.tool_name in _EDIT_TOOLS and not ev.rejected and ev.target.strip()
+        ]
+        if non_rejected_edits:
+            edit_counts = Counter(ev.target.strip() for ev in non_rejected_edits)
+            top_file, top_cnt = edit_counts.most_common(1)[0]
+            total_edits = len(non_rejected_edits)
+            if top_cnt >= 6 or (total_edits >= 8 and top_cnt >= 3):
+                reasons.append(
+                    f"edit_oscillation ({total_edits} non-rejected edits across run, {top_cnt} on {top_file})"
+                )
+                file_edits = [ev for ev in non_rejected_edits if ev.target.strip() == top_file]
+                for ev in file_edits[:4]:
+                    src, lno = _source_and_line(trace, ev.line_no)
+                    evidence.append(
+                        EvidenceItem(source=src, line_no=lno, excerpt=ev.raw_line[:220])
+                    )
 
     # 4. Secondary fallback when structured tool events are sparse
     if not reasons and len(events) < 3:
@@ -440,34 +675,54 @@ def detect_p4(trace: InstanceTrace) -> PathologyHit | None:
     if apply_hits:
         reasons.append(f"git apply / patch hunk failure in eval_output.log ({apply_hits} hit(s))")
 
-    # 2. SyntaxError / IndentationError / TabError in eval_output.log or solver logs
-    syntax_hits = 0
+    # 2a. SyntaxError / IndentationError / TabError in eval_output.log
+    eval_syntax_hits = 0
     for idx, line in enumerate(trace.eval_lines, start=1):
         if _SYNTAX_ERROR_RE.search(line):
-            syntax_hits += 1
+            eval_syntax_hits += 1
             if len(evidence) < _MAX_EVIDENCE:
                 evidence.append(
                     EvidenceItem(source="eval_output.log", line_no=idx, excerpt=line.strip()[:220])
                 )
+
+    has_edit_call = any(ev.tool_name in _EDIT_TOOLS for ev in trace.tool_events)
+    if not has_edit_call and trace.patch_bytes == 0 and apply_hits == 0 and eval_syntax_hits == 0:
+        return None
+
+    # 2b & 3. Scan only eligible solver lines (exclude read-only tool results, [Tool Call], [Thought])
+    allowed_result_tools = _EDIT_TOOLS | _VERIFY_TOOLS | _SHELL_TOOLS
+    syntax_hits = eval_syntax_hits
+    edit_fail_hits = 0
+
     for source, line_no, line in _iter_solver_lines(trace):
-        if _SYNTAX_ERROR_RE.search(line):
+        if "[Tool Call]" in line or "[Thought]" in line:
+            continue
+        if "[Tool Result]" in line:
+            parsed_tr = _extract_tool_result_payload(line)
+            if parsed_tr is None:
+                continue
+            tr_tool, raw_res = parsed_tr
+            if tr_tool in _READ_ONLY_TOOLS or tr_tool not in allowed_result_tools:
+                continue
+            scan_text = _extract_result_scan_text(raw_res)
+        else:
+            scan_text = line
+
+        if _SYNTAX_ERROR_RE.search(scan_text):
             syntax_hits += 1
             if len(evidence) < _MAX_EVIDENCE:
                 evidence.append(
                     EvidenceItem(source=source, line_no=line_no, excerpt=line.strip()[:220])
                 )
-    if syntax_hits:
-        reasons.append(f"SyntaxError/IndentationError/TabError observed ({syntax_hits} hit(s))")
-
-    # 3. AST / replace_symbol / edit_file failure markers in solver logs
-    edit_fail_hits = 0
-    for source, line_no, line in _iter_solver_lines(trace):
-        if _P4_EDIT_FAILURE_RE.search(line):
+        if _P4_EDIT_FAILURE_RE.search(scan_text):
             edit_fail_hits += 1
             if len(evidence) < _MAX_EVIDENCE:
                 evidence.append(
                     EvidenceItem(source=source, line_no=line_no, excerpt=line.strip()[:220])
                 )
+
+    if syntax_hits:
+        reasons.append(f"SyntaxError/IndentationError/TabError observed ({syntax_hits} hit(s))")
     if edit_fail_hits:
         reasons.append(f"edit/AST failure marker in solver logs ({edit_fail_hits} hit(s))")
 
@@ -503,6 +758,7 @@ def detect_p1(trace: InstanceTrace) -> PathologyHit | None:
 
     total_solver_lines = len(trace.stdout_lines) + len(trace.stderr_lines)
     has_solver_signal = total_solver_lines > 0 or bool(trace.phases_seen)
+    timed_out = _is_solver_timed_out(trace)
 
     if has_solver_signal and "patch_and_verify" not in trace.phases_seen:
         reasons.append(
@@ -528,9 +784,7 @@ def detect_p1(trace: InstanceTrace) -> PathologyHit | None:
             and trace.max_turns > 0
             and (first_turn / trace.max_turns) > 0.75
         )
-        if (late_by_lines or late_by_turns) and (
-            trace.patch_bytes == 0 or trace.solver_rc == 124
-        ):
+        if (late_by_lines or late_by_turns) and (trace.patch_bytes == 0 or timed_out):
             detail_parts = []
             if late_by_lines and first_line is not None:
                 detail_parts.append(
@@ -542,7 +796,7 @@ def detect_p1(trace: InstanceTrace) -> PathologyHit | None:
                 )
             reasons.append(
                 f"late patch_and_verify entry ({', '.join(detail_parts)}) with "
-                f"patch_bytes={trace.patch_bytes}, solver_rc={trace.solver_rc}"
+                f"patch_bytes={trace.patch_bytes}, solver_rc={trace.solver_rc}, timed_out={timed_out}"
             )
             if first_line is not None:
                 src, lno = _source_and_line(trace, first_line)
@@ -559,16 +813,41 @@ def detect_p1(trace: InstanceTrace) -> PathologyHit | None:
                     EvidenceItem(source=src, line_no=lno, excerpt=line_txt.strip()[:220])
                 )
 
-    if trace.solver_rc == 124 and trace.patch_bytes == 0:
-        reasons.append("solver_rc == 124 timeout with patch_bytes == 0")
-        if not evidence:
-            evidence.append(
-                EvidenceItem(
-                    source="summary.json",
-                    line_no=None,
-                    excerpt=f"solver_rc=124, patch_bytes=0, phases_seen={trace.phases_seen}",
-                )
+    # Zero-Edit Stall / Analysis Paralysis (including timeout with patch_bytes == 0)
+    non_rejected_edit_count = sum(
+        1 for ev in trace.tool_events if ev.tool_name in _EDIT_TOOLS and not ev.rejected
+    )
+    if trace.patch_bytes == 0:
+        if timed_out:
+            reasons.append(
+                f"zero-edit stall: solver timed out (solver_rc={trace.solver_rc}) with patch_bytes == 0"
             )
+            if not evidence:
+                evidence.append(
+                    EvidenceItem(
+                        source="summary.json",
+                        line_no=None,
+                        excerpt=(
+                            f"solver_timed_out=True, solver_rc={trace.solver_rc}, "
+                            f"patch_bytes=0, phases_seen={trace.phases_seen}"
+                        ),
+                    )
+                )
+        elif non_rejected_edit_count == 0 and len(trace.tool_events) >= 3:
+            reasons.append(
+                f"zero-edit stall: {len(trace.tool_events)} tool calls with 0 non-rejected edits and patch_bytes == 0"
+            )
+            if not evidence:
+                evidence.append(
+                    EvidenceItem(
+                        source="summary.json",
+                        line_no=None,
+                        excerpt=(
+                            f"tool_events={len(trace.tool_events)}, non_rejected_edits=0, "
+                            f"patch_bytes=0, phases_seen={trace.phases_seen}"
+                        ),
+                    )
+                )
 
     if not reasons:
         return None
@@ -724,7 +1003,7 @@ def _compute_counterfactuals(trace: InstanceTrace) -> dict[str, bool]:
         and len(trace.f2p_missing) == 0
     )
     timeout_with_nonempty_patch = bool(
-        not trace.resolved and trace.solver_rc == 124 and trace.patch_bytes > 0
+        not trace.resolved and _is_solver_timed_out(trace) and trace.patch_bytes > 0
     )
     return {
         "f2p_100pct_fixed": f2p_100pct_fixed,
@@ -733,9 +1012,15 @@ def _compute_counterfactuals(trace: InstanceTrace) -> dict[str, bool]:
     }
 
 
-def _compute_metrics(trace: InstanceTrace) -> dict[str, Any]:
+def _compute_metrics(
+    trace: InstanceTrace,
+    *,
+    git_archaeology_count: int = 0,
+    minor_policy_rejections: int = 0,
+) -> dict[str, Any]:
     return {
         "solver_rc": trace.solver_rc,
+        "solver_timed_out": _is_solver_timed_out(trace),
         "solver_elapsed_sec": trace.solver_elapsed_sec,
         "eval_elapsed_sec": trace.eval_elapsed_sec,
         "patch_bytes": trace.patch_bytes,
@@ -745,6 +1030,8 @@ def _compute_metrics(trace: InstanceTrace) -> dict[str, Any]:
         "max_turns": trace.max_turns,
         "tool_event_count": len(trace.tool_events),
         "rejected_tool_count": sum(1 for ev in trace.tool_events if ev.rejected),
+        "minor_policy_rejections": minor_policy_rejections,
+        "git_archaeology_count": git_archaeology_count,
         "cloud_osint_count": trace.cloud_osint_count,
         "f2p_passed": trace.f2p_passed,
         "f2p_total": trace.f2p_total,
@@ -757,13 +1044,18 @@ def _compute_metrics(trace: InstanceTrace) -> dict[str, Any]:
 def classify_instance(trace: InstanceTrace) -> InstanceAutopsy:
     """Run the full Duhem Attribution Funnel on a normalized `InstanceTrace`."""
     counterfactuals = _compute_counterfactuals(trace)
-    metrics = _compute_metrics(trace)
+    p3_hit, p3_is_blocking, p3_details = _analyze_p3(trace)
+    metrics = _compute_metrics(
+        trace,
+        git_archaeology_count=p3_details["git_archaeology_count"],
+        minor_policy_rejections=p3_details["minor_policy_rejections"],
+    )
 
     # Step 1: RESOLVED Gate
     if trace.resolved:
         subtag = (
             ResolvedSubtag.timeout_salvaged_pass.value
-            if trace.solver_rc == 124
+            if _is_solver_timed_out(trace)
             else ResolvedSubtag.clean_pass.value
         )
         return InstanceAutopsy(
@@ -800,7 +1092,9 @@ def classify_instance(trace: InstanceTrace) -> InstanceAutopsy:
 
     # Step 3: 6 Behavioral Pathology Classifiers (causal order: P3, P2, P4, P1, P5, P6)
     hits: list[PathologyHit] = []
-    for detector in (detect_p3, detect_p2, detect_p4, detect_p1, detect_p5, detect_p6):
+    if p3_hit is not None and p3_is_blocking:
+        hits.append(p3_hit)
+    for detector in (detect_p2, detect_p4, detect_p1, detect_p5, detect_p6):
         hit = detector(trace)
         if hit is not None:
             hits.append(hit)

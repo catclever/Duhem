@@ -63,6 +63,30 @@ _REJECTION_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_STRICT_TOOL_RESULT_REJECTION_RE = re.compile(
+    r"(?:Error:\s*Security\s+policy\s+rejected:|"
+    r"Error:\s*Security\s+validation\s+failed:|"
+    r"Policy\s+engine\b[^\n]*(?:block|reject|den|weight)|"
+    r"Write\s+tool\s+masked|"
+    r"\bdisabled_tools\b|"
+    r"exceeds\s+max\s+weight|"
+    r"not\s+allowed\s+in\s+(?:locate|reproduce|patch_and_verify|stage|phase)|"
+    r"blocked\s+by\s+policy|"
+    r"denied\s+by\s+policy|"
+    r"command\s+blocked)",
+    re.IGNORECASE,
+)
+
+_SOLVER_TIMEOUT_RE = re.compile(
+    r"Headless\s+agent\s+timed\s+out\s+after\s+\d+\s+seconds",
+    re.IGNORECASE,
+)
+
+_ERROR_SOLVER_TIMEOUT_RE = re.compile(
+    r"(?:solver[^\n]*timed?\s*out|headless\s+agent\s+timed\s+out)",
+    re.IGNORECASE,
+)
+
 _STRAY_FILE_RE = re.compile(
     r"(?:^|/)(?:reproduce[^/]*|repro[_-][^/]*|tmp[_-][^/]*|debug[_-][^/]*|scratch[^/]*)\.py$",
     re.IGNORECASE,
@@ -161,6 +185,8 @@ def _extract_phase_from_line(line: str) -> str | None:
 
 def _extract_turn_from_line(line: str) -> int | None:
     clean = eval_specs.strip_ansi(line)
+    if "[Tool Call]" in clean or "[Tool Result]" in clean or "[Thought]" in clean:
+        return None
     best: int | None = None
     for pattern in _TURN_PATTERNS:
         for m in pattern.finditer(clean):
@@ -226,18 +252,136 @@ def _try_extract_json_obj(line: str) -> dict[str, Any] | None:
         return None
 
 
+def _parse_json_dict_maybe(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                return None
+    return None
+
+
+def _extract_parsed_args(obj: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    for nested_key in ("arguments", "args", "input", "params", "payload"):
+        if nested_key not in obj:
+            continue
+        raw_val = obj.get(nested_key)
+        parsed = _parse_json_dict_maybe(raw_val)
+        if parsed is not None:
+            return parsed, json.dumps(parsed, sort_keys=True, ensure_ascii=False)[:500]
+        if isinstance(raw_val, str) and raw_val.strip():
+            return None, raw_val.strip()[:500]
+
+    direct_args = {
+        k: v
+        for k, v in obj.items()
+        if k in _TARGET_ARG_KEYS and v is not None and str(v).strip()
+    }
+    if direct_args:
+        return direct_args, json.dumps(direct_args, sort_keys=True, ensure_ascii=False)[:500]
+    return None, ""
+
+
 def _summarize_target_from_mapping(mapping: dict[str, Any]) -> str:
     for key in _TARGET_ARG_KEYS:
         val = mapping.get(key)
         if val is not None and str(val).strip():
             return str(val).strip()[:200]
     for nested_key in ("args", "arguments", "input", "params", "payload"):
-        nested = mapping.get(nested_key)
-        if isinstance(nested, dict):
+        nested = _parse_json_dict_maybe(mapping.get(nested_key))
+        if nested is not None:
             nested_target = _summarize_target_from_mapping(nested)
             if nested_target:
                 return nested_target
     return ""
+
+
+def _is_tool_result_rejection(obj: dict[str, Any]) -> tuple[bool, str]:
+    """Return `(is_rejected, reason)` for a structured `[Tool Result]` / `tool_result` JSON object."""
+    if (
+        obj.get("rejected")
+        or obj.get("blocked")
+        or obj.get("denied")
+        or str(obj.get("status") or "").lower() in ("rejected", "blocked", "denied")
+    ):
+        reason = str(
+            obj.get("rejection_reason")
+            or obj.get("reason")
+            or obj.get("error")
+            or obj.get("result")
+            or ""
+        )
+        return True, reason[:200]
+
+    explicit_reason = str(
+        obj.get("rejection_reason") or obj.get("reason") or obj.get("error") or ""
+    )
+    if explicit_reason and _REJECTION_HINT_RE.search(explicit_reason):
+        return True, explicit_reason[:200]
+
+    raw_result = obj.get("result")
+    if isinstance(raw_result, str) and raw_result.strip():
+        stripped = raw_result.strip()
+        nested = _parse_json_dict_maybe(stripped)
+        if nested is not None:
+            if (
+                nested.get("rejected")
+                or nested.get("blocked")
+                or nested.get("denied")
+                or str(nested.get("status") or "").lower() in ("rejected", "blocked", "denied")
+            ):
+                nested_reason = str(
+                    nested.get("rejection_reason")
+                    or nested.get("reason")
+                    or nested.get("error")
+                    or stripped
+                )
+                return True, nested_reason[:200]
+            nested_err = str(nested.get("error") or "")
+            if nested_err and _STRICT_TOOL_RESULT_REJECTION_RE.search(nested_err):
+                return True, nested_err[:200]
+            return False, ""
+        if _STRICT_TOOL_RESULT_REJECTION_RE.search(stripped):
+            return True, stripped[:200]
+    elif isinstance(raw_result, dict):
+        if (
+            raw_result.get("rejected")
+            or raw_result.get("blocked")
+            or raw_result.get("denied")
+            or str(raw_result.get("status") or "").lower() in ("rejected", "blocked", "denied")
+        ):
+            nested_reason = str(
+                raw_result.get("rejection_reason")
+                or raw_result.get("reason")
+                or raw_result.get("error")
+                or ""
+            )
+            return True, nested_reason[:200]
+
+    return False, ""
+
+
+def detect_solver_timeout(
+    solver_rc: int | None,
+    stdout_lines: list[str],
+    stderr_lines: list[str],
+    error: str | None,
+) -> bool:
+    """Detect whether the solver run timed out (rc=124 or EnginEdge headless timeout log)."""
+    if solver_rc == 124:
+        return True
+    if error and _ERROR_SOLVER_TIMEOUT_RE.search(error):
+        return True
+    for line in stdout_lines + stderr_lines:
+        if _SOLVER_TIMEOUT_RE.search(line):
+            return True
+    return False
 
 
 def _clean_text_target(raw_tail: str) -> str:
@@ -285,23 +429,23 @@ def parse_tool_events(
             current_phase = detected_phase
 
         # 1. Structured JSON log line
+        is_tool_result_marker = "[Tool Result]" in clean_line
+        is_tool_call_marker = "[Tool Call]" in clean_line
+        is_thought_marker = "[Thought]" in clean_line
+
+        if is_thought_marker:
+            continue
+
         obj = _try_extract_json_obj(clean_line)
         if obj is not None:
             evt_type = str(obj.get("type") or obj.get("event") or "").lower()
             raw_tool = obj.get("tool") or obj.get("tool_name") or obj.get("name")
-            is_rejected = bool(
-                obj.get("rejected")
-                or obj.get("blocked")
-                or obj.get("denied")
-                or str(obj.get("status") or "").lower() in ("rejected", "blocked", "denied")
-            )
-            reason = str(obj.get("rejection_reason") or obj.get("reason") or obj.get("error") or "")
-            if not is_rejected and reason and _REJECTION_HINT_RE.search(reason):
-                is_rejected = True
 
-            if evt_type in ("tool_result", "tool_response", "tool_output") and not (
-                raw_tool and evt_type == "tool_call"
+            if is_tool_result_marker or (
+                evt_type in ("tool_result", "tool_response", "tool_output")
+                and evt_type != "tool_call"
             ):
+                is_rejected, reason = _is_tool_result_rejection(obj)
                 if is_rejected:
                     tool_norm = str(raw_tool or "").strip().lower()
                     matched_prev = False
@@ -325,13 +469,30 @@ def parse_tool_events(
                         )
                 continue
 
+            is_rejected = bool(
+                obj.get("rejected")
+                or obj.get("blocked")
+                or obj.get("denied")
+                or str(obj.get("status") or "").lower() in ("rejected", "blocked", "denied")
+                or evt_type == "tool_rejected"
+            )
+            reason = str(obj.get("rejection_reason") or obj.get("reason") or obj.get("error") or "")
+            if not is_rejected and reason and _REJECTION_HINT_RE.search(reason):
+                is_rejected = True
+
             if raw_tool and (
-                evt_type in ("tool_call", "tool", "tool_rejected", "")
+                is_tool_call_marker
+                or evt_type in ("tool_call", "tool", "tool_rejected", "")
                 or any(k in obj for k in ("args", "arguments", "input", "params", "path", "command", "cmd"))
             ):
                 tool_name = str(raw_tool).strip().lower()
-                target = _summarize_target_from_mapping(obj)
-                if not is_rejected and _REJECTION_HINT_RE.search(clean_line):
+                parsed_args, canonical_args = _extract_parsed_args(obj)
+                target = (
+                    _summarize_target_from_mapping(parsed_args)
+                    if parsed_args is not None
+                    else _summarize_target_from_mapping(obj)
+                )
+                if not is_rejected and not is_tool_call_marker and _REJECTION_HINT_RE.search(clean_line):
                     is_rejected = True
                     reason = reason or clean_line[:200]
                 events.append(
@@ -343,9 +504,13 @@ def parse_tool_events(
                         raw_line=clean_line[:300],
                         rejected=is_rejected,
                         rejection_reason=reason[:200] if is_rejected else "",
+                        canonical_args=canonical_args,
                     )
                 )
                 continue
+
+        if is_tool_result_marker:
+            continue
 
         # 2. Text log line
         matched_text = False
@@ -365,6 +530,7 @@ def parse_tool_events(
                         raw_line=clean_line[:300],
                         rejected=is_rejected,
                         rejection_reason=clean_line[:200] if is_rejected else "",
+                        canonical_args=target,
                     )
                 )
                 matched_text = True
@@ -472,6 +638,12 @@ def parse_instance_dir(
     cloud_osint_count = max(parsed_cloud_osint, summary_cloud_osint)
 
     turn_count_observed = parse_turn_count(stdout_lines, stderr_lines)
+    if turn_count_observed == 0 and tool_events:
+        turn_count_observed = len(tool_events)
+        for phase, first_line in phase_first_line.items():
+            if phase not in phase_first_turn:
+                prior_calls = sum(1 for ev in tool_events if ev.line_no < first_line)
+                phase_first_turn[phase] = min(len(tool_events), prior_calls + 1)
 
     eval_summary = (
         summary_raw.get("eval_summary")
@@ -499,6 +671,8 @@ def parse_instance_dir(
     error_raw = summary_raw.get("error", meta.get("error"))
     error_val = str(error_raw) if error_raw else None
 
+    solver_timed_out = detect_solver_timeout(solver_rc, stdout_lines, stderr_lines, error_val)
+
     return InstanceTrace(
         instance_id=instance_id,
         repo=repo,
@@ -506,6 +680,7 @@ def parse_instance_dir(
         profile=str(summary_raw.get("profile") or meta.get("profile") or ""),
         max_turns=int(summary_raw.get("max_turns") or meta.get("max_turns") or 0),
         solver_rc=solver_rc,
+        solver_timed_out=solver_timed_out,
         solver_elapsed_sec=float(
             summary_raw.get("solver_elapsed_sec") or meta.get("solver_elapsed_sec") or 0.0
         ),

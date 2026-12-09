@@ -40,6 +40,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument("cohort_dir", help="Path to cohort, batch, or canary directory")
     p_analyze.add_argument(
         "--out-md",
+        "--out",
+        dest="out_md",
         default=None,
         help="Output Markdown path (default: <cohort_dir>/FORENSICS_REPORT.md)",
     )
@@ -107,7 +109,12 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     json_text = json.dumps(report.to_dict(), indent=2, ensure_ascii=False) + "\n"
 
     out_md = Path(args.out_md).expanduser().resolve() if args.out_md else (cohort_dir / "FORENSICS_REPORT.md")
-    out_json = Path(args.out_json).expanduser().resolve() if args.out_json else (cohort_dir / "forensics_summary.json")
+    if args.out_json:
+        out_json = Path(args.out_json).expanduser().resolve()
+    elif args.out_md:
+        out_json = out_md.with_suffix(".json")
+    else:
+        out_json = cohort_dir / "forensics_summary.json"
 
     out_md.parent.mkdir(parents=True, exist_ok=True)
     out_json.parent.mkdir(parents=True, exist_ok=True)

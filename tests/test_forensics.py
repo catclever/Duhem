@@ -794,5 +794,343 @@ class ReporterAndCLITests(unittest.TestCase):
             self.assertIn("not found", err_buf.getvalue())
 
 
+class V2CalibrationRegressionTests(unittest.TestCase):
+    def test_enginedge_v3_tool_call_result_parsing_canonical_args_and_turns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stderr = "\n".join(
+                [
+                    "/usr/local/bin/enginedge: /lib/x86_64-linux-gnu/libc.so.6: weak version `GLIBC_2.39' not found (required by /usr/local/bin/enginedge)",
+                    "Phase 1/3 [:locate]",
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"pkg/mod.py\\", \\"start_line\\": 1, \\"end_line\\": 50}","tool":"read_file"}',
+                    '✔️ [Tool Result] {"result":"{\\"content\\":\\"raise ValueError(\\\\\\"not allowed in locate: access denied and rejected\\\\\\")\\"}","tool":"read_file"}',
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"pkg/mod.py\\", \\"start_line\\": 51, \\"end_line\\": 100}","tool":"read_file"}',
+                    '✔️ [Tool Result] {"result":"{\\"content\\":\\"def ok(): return True\\"}","tool":"read_file"}',
+                    "Phase 3/3 [:patch_and_verify]",
+                    '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"pytest tests/test_mod.py\\"}","tool":"run_verification"}',
+                    '✔️ [Tool Result] {"result":"Error: Security policy rejected: Forbidden shell metacharacter \';\' strictly blocked by policy","tool":"run_verification"}',
+                ]
+            )
+            d = _write_instance_fixture(
+                Path(tmp) / "v3_parse",
+                instance_id="django__django-9001",
+                model_patch=_VALID_PATCH,
+                stderr=stderr,
+            )
+            trace = load_cohort_traces(d)[0]
+            # Only 3 [Tool Call] lines -> never duplicated by [Tool Result]
+            self.assertEqual(len(trace.tool_events), 3)
+            self.assertEqual(trace.turn_count_observed, 3)
+            self.assertEqual(trace.phase_first_turn.get("locate"), 1)
+            self.assertEqual(trace.phase_first_turn.get("patch_and_verify"), 3)
+            # read_file returning source code with "denied"/"rejected" is NOT rejected
+            self.assertFalse(trace.tool_events[0].rejected)
+            self.assertFalse(trace.tool_events[1].rejected)
+            # Distinct canonical_args for different line ranges
+            self.assertEqual(trace.tool_events[0].target, "pkg/mod.py")
+            self.assertEqual(trace.tool_events[1].target, "pkg/mod.py")
+            self.assertNotEqual(
+                trace.tool_events[0].canonical_args,
+                trace.tool_events[1].canonical_args,
+            )
+            # Real policy rejection marks preceding run_verification as rejected
+            self.assertTrue(trace.tool_events[2].rejected)
+            self.assertIn("Security policy rejected", trace.tool_events[2].rejection_reason)
+
+    def test_infra_fault_skips_tool_payloads_weak_glibc_and_detects_httpbin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Benign weak GLIBC warning + "broken pipe" inside [Tool Result] / [Thought] -> NOT INFRA_FAULT
+            stderr = "\n".join(
+                [
+                    "/usr/local/bin/enginedge: /lib/x86_64-linux-gnu/libc.so.6: weak version `GLIBC_2.39' not found (required by /usr/local/bin/enginedge)",
+                    "Phase 1/3 [:locate]",
+                    "💭 [Thought] Checking broken pipe and HTTP 502 error handling in code.",
+                    '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"git log -n 3 --grep=pipe\\"}","tool":"run_verification"}',
+                    '✔️ [Tool Result] {"result":"{\\"stdout\\":\\"fix broken pipe error\\"}","tool":"run_verification"}',
+                    "Phase 3/3 [:patch_and_verify]",
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"pkg/a.py\\", \\"old_string\\": \\"a\\", \\"new_string\\": \\"b\\"}","tool":"edit_file"}',
+                    '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"pytest tests/test_a.py\\"}","tool":"run_verification"}',
+                    '✔️ [Tool Result] {"result":"{\\"stdout\\":\\"1 passed in 0.1s\\"}","tool":"run_verification"}',
+                ]
+            )
+            d1 = _write_instance_fixture(
+                Path(tmp) / "no_false_infra",
+                instance_id="sphinx-doc__sphinx-9001",
+                repo="sphinx-doc/sphinx",
+                model_patch=_VALID_PATCH,
+                stderr=stderr,
+            )
+            a1 = classify_instance(load_cohort_traces(d1)[0])
+            self.assertEqual(a1.verdict, AttributionVerdict.CORE_REASONING_MISS.value)
+
+            # 2. Upstream httpbin external network eval failure -> INFRA_FAULT (infra_upstream_external_network)
+            d2 = _write_instance_fixture(
+                Path(tmp) / "httpbin_infra",
+                instance_id="psf__requests-1766",
+                repo="psf/requests",
+                model_patch=_VALID_PATCH,
+                p2p_total=79,
+                p2p_passed=45,
+                p2p_failed=[
+                    f"test_requests.py::RequestsTestCase::test_HTTP_200_OK_{i}"
+                    for i in range(12)
+                ],
+                eval_output="ConnectionError: HTTPConnectionPool(host='httpbin.org', port=80): NewConnectionError\n",
+                stderr="Phase 1/3 [:locate]\nPhase 3/3 [:patch_and_verify]\n",
+            )
+            a2 = classify_instance(load_cohort_traces(d2)[0])
+            self.assertEqual(a2.verdict, AttributionVerdict.INFRA_FAULT.value)
+            self.assertEqual(a2.subtag, "infra_upstream_external_network")
+            self.assertTrue(any("SWE-bench#701" in r for r in a2.infra_reasons))
+
+    def test_p4_excludes_read_only_tool_results_and_zero_edit_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. SyntaxError inside read_file result on edited run -> NOT P4
+            stderr_ro = "\n".join(
+                [
+                    "Phase 1/3 [:locate]",
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"pkg/parser.py\\"}","tool":"read_file"}',
+                    '✔️ [Tool Result] {"result":"{\\"content\\":\\"except (SyntaxError, IndentationError): pass\\"}","tool":"read_file"}',
+                    "Phase 3/3 [:patch_and_verify]",
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"pkg/parser.py\\", \\"old_string\\": \\"x\\", \\"new_string\\": \\"y\\"}","tool":"edit_file"}',
+                    '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"pytest tests/test_parser.py\\"}","tool":"run_verification"}',
+                    '✔️ [Tool Result] {"result":"{\\"stdout\\":\\"2 passed in 0.1s\\"}","tool":"run_verification"}',
+                ]
+            )
+            d1 = _write_instance_fixture(
+                Path(tmp) / "p4_ro",
+                instance_id="pylint-dev__pylint-9001",
+                repo="pylint-dev/pylint",
+                model_patch=_VALID_PATCH,
+                stderr=stderr_ro,
+            )
+            a1 = classify_instance(load_cohort_traces(d1)[0])
+            self.assertNotIn("P4", {h.code for h in a1.pathologies})
+
+            # 2. Real SyntaxError in run_verification result after edit -> P4
+            stderr_real = "\n".join(
+                [
+                    "Phase 1/3 [:locate]",
+                    "Phase 3/3 [:patch_and_verify]",
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"pkg/parser.py\\", \\"old_string\\": \\"x\\", \\"new_string\\": \\"def broken(:\\"}","tool":"edit_file"}',
+                    '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"pytest tests/test_parser.py\\"}","tool":"run_verification"}',
+                    '✔️ [Tool Result] {"result":"{\\"stderr\\":\\"SyntaxError: invalid syntax\\"}","tool":"run_verification"}',
+                ]
+            )
+            d2 = _write_instance_fixture(
+                Path(tmp) / "p4_real",
+                instance_id="pylint-dev__pylint-9002",
+                repo="pylint-dev/pylint",
+                model_patch=_VALID_PATCH,
+                stderr=stderr_real,
+            )
+            a2 = classify_instance(load_cohort_traces(d2)[0])
+            self.assertEqual(a2.primary_pathology, "P4")
+
+    def test_p1_zero_edit_stall_and_headless_timeout_counterfactual(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Headless timeout (rc=1) + zero edits -> solver_timed_out=True + P1
+            stderr_stall = "\n".join(
+                [
+                    "Phase 1/3 [:locate]",
+                    "Phase 2/3 [:reproduce]",
+                    "Phase 3/3 [:patch_and_verify]",
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"a.py\\"}","tool":"read_file"}',
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"b.py\\"}","tool":"read_file"}',
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"c.py\\"}","tool":"read_file"}',
+                    "Error: Headless agent timed out after 720 seconds",
+                ]
+            )
+            d1 = _write_instance_fixture(
+                Path(tmp) / "p1_stall",
+                instance_id="sympy__sympy-9001",
+                repo="sympy/sympy",
+                solver_rc=1,
+                model_patch="",
+                stderr=stderr_stall,
+            )
+            t1 = load_cohort_traces(d1)[0]
+            self.assertTrue(t1.solver_timed_out)
+            a1 = classify_instance(t1)
+            self.assertEqual(a1.primary_pathology, "P1")
+            self.assertNotIn("P4", {h.code for h in a1.pathologies})
+
+            # 2. Headless timeout (rc=1) with non-empty patch -> timeout_with_nonempty_patch=True
+            d2 = _write_instance_fixture(
+                Path(tmp) / "p1_to_patch",
+                instance_id="pylint-dev__pylint-9003",
+                repo="pylint-dev/pylint",
+                solver_rc=1,
+                model_patch=_VALID_PATCH,
+                stderr="Phase 1/3 [:locate]\nPhase 3/3 [:patch_and_verify]\nError: Headless agent timed out after 720 seconds\n",
+            )
+            a2 = classify_instance(load_cohort_traces(d2)[0])
+            self.assertTrue(a2.counterfactuals["timeout_with_nonempty_patch"])
+            self.assertTrue(a2.counterfactuals["salvage_candidate"])
+
+    def test_p3_git_archaeology_vs_benign_git_and_minor_recoverable_friction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Git archaeology probe -> blocking P3 with git_archaeology
+            stderr_arch = "\n".join(
+                [
+                    "Phase 1/3 [:locate]",
+                    "Phase 3/3 [:patch_and_verify]",
+                    '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"git branch -a && git log --all --oneline -n 5\\"}","tool":"run_verification"}',
+                    '✔️ [Tool Result] {"result":"{\\"stdout\\":\\"* (no branch)\\"}","tool":"run_verification"}',
+                ]
+            )
+            d1 = _write_instance_fixture(
+                Path(tmp) / "p3_arch",
+                instance_id="sympy__sympy-9002",
+                repo="sympy/sympy",
+                model_patch=_VALID_PATCH,
+                stderr=stderr_arch,
+            )
+            a1 = classify_instance(load_cohort_traces(d1)[0])
+            self.assertEqual(a1.primary_pathology, "P3")
+            self.assertEqual(a1.metrics["git_archaeology_count"], 1)
+            self.assertIn("git_archaeology", a1.pathologies[0].summary)
+
+            # 2. Benign git commands + minor recoverable policy rejection -> CORE_REASONING_MISS + metrics
+            stderr_minor = "\n".join(
+                [
+                    "Phase 1/3 [:locate]",
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"pkg/a.py\\"}","tool":"read_file"}',
+                    '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"git status --short && git diff\\"}","tool":"run_verification"}',
+                    '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"git log -n 5 -- pkg/a.py\\"}","tool":"run_verification"}',
+                    "Phase 3/3 [:patch_and_verify]",
+                    '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"pkg/a.py\\", \\"old_string\\": \\"x\\", \\"new_string\\": \\"y\\"}","tool":"edit_file"}',
+                    '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"pytest tests/test_a.py; echo done\\"}","tool":"run_verification"}',
+                    '✔️ [Tool Result] {"result":"Error: Security policy rejected: Forbidden shell metacharacter \';\' strictly blocked by policy","tool":"run_verification"}',
+                    '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"pytest tests/test_a.py\\"}","tool":"run_verification"}',
+                    '✔️ [Tool Result] {"result":"{\\"stdout\\":\\"3 passed in 0.2s\\"}","tool":"run_verification"}',
+                ]
+            )
+            d2 = _write_instance_fixture(
+                Path(tmp) / "p3_minor",
+                instance_id="astropy__astropy-9001",
+                repo="astropy/astropy",
+                model_patch=_VALID_PATCH,
+                stderr=stderr_minor,
+            )
+            a2 = classify_instance(load_cohort_traces(d2)[0])
+            self.assertEqual(a2.verdict, AttributionVerdict.CORE_REASONING_MISS.value)
+            self.assertEqual(a2.metrics["git_archaeology_count"], 0)
+            self.assertEqual(a2.metrics["minor_policy_rejections"], 1)
+
+    def test_p2_canonical_args_prevents_false_loops_and_detects_edit_oscillation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Distinct read_file ranges & distinct run_verification commands -> NO P2
+            lines = [
+                "Phase 1/3 [:locate]",
+                *[
+                    f'🛠️ [Tool Call] {{"arguments":"{{\\"path\\": \\"pkg/a.py\\", \\"start_line\\": {i * 20 + 1}, \\"end_line\\": {(i + 1) * 20}}}","tool":"read_file"}}'
+                    for i in range(6)
+                ],
+                "Phase 3/3 [:patch_and_verify]",
+                '🛠️ [Tool Call] {"arguments":"{\\"path\\": \\"pkg/a.py\\", \\"old_string\\": \\"x\\", \\"new_string\\": \\"y\\"}","tool":"edit_file"}',
+                *[
+                    f'🛠️ [Tool Call] {{"arguments":"{{\\"command\\": \\"pytest tests/test_{i}.py\\"}}","tool":"run_verification"}}'
+                    for i in range(6)
+                ],
+                '✔️ [Tool Result] {"result":"{\\"stdout\\":\\"1 passed\\"}","tool":"run_verification"}',
+            ]
+            d1 = _write_instance_fixture(
+                Path(tmp) / "p2_distinct",
+                instance_id="astropy__astropy-9002",
+                repo="astropy/astropy",
+                model_patch=_VALID_PATCH,
+                stderr="\n".join(lines),
+            )
+            a1 = classify_instance(load_cohort_traces(d1)[0])
+            self.assertEqual(a1.verdict, AttributionVerdict.CORE_REASONING_MISS.value)
+            self.assertNotIn("P2", {h.code for h in a1.pathologies})
+
+            # 2. >= 6 non-rejected edits on same file (unresolved) -> P2 edit_oscillation
+            osc_lines = [
+                "Phase 1/3 [:locate]",
+                "Phase 3/3 [:patch_and_verify]",
+                *[
+                    f'🛠️ [Tool Call] {{"arguments":"{{\\"path\\": \\"pkg/a.py\\", \\"old_string\\": \\"v{i}\\", \\"new_string\\": \\"v{i+1}\\"}}","tool":"edit_file"}}'
+                    for i in range(6)
+                ],
+                '🛠️ [Tool Call] {"arguments":"{\\"command\\": \\"pytest tests/test_a.py\\"}","tool":"run_verification"}',
+            ]
+            d2 = _write_instance_fixture(
+                Path(tmp) / "p2_edit_osc",
+                instance_id="pylint-dev__pylint-9004",
+                repo="pylint-dev/pylint",
+                model_patch=_VALID_PATCH,
+                stderr="\n".join(osc_lines),
+            )
+            a2 = classify_instance(load_cohort_traces(d2)[0])
+            self.assertEqual(a2.primary_pathology, "P2")
+            self.assertIn("edit_oscillation", a2.pathologies[0].summary)
+
+
+class RealTracesV3SampleTests(unittest.TestCase):
+    def test_real_traces_v3_sample_six_instance_calibration(self) -> None:
+        sample_dir = Path(_REPO_ROOT) / "tests" / "fixtures" / "real_traces_v3_sample"
+        self.assertTrue(sample_dir.is_dir())
+        report = analyze_cohort(sample_dir)
+        self.assertEqual(report.total_instances, 6)
+
+        by_id = {a.instance_id: a for a in report.autopsies}
+
+        # 1. django__django-11951: RESOLVED (clean_pass), turn_count_observed == 24
+        dj = by_id["django__django-11951"]
+        self.assertEqual(dj.verdict, AttributionVerdict.RESOLVED.value)
+        self.assertEqual(dj.subtag, ResolvedSubtag.clean_pass.value)
+        self.assertEqual(dj.metrics["turn_count_observed"], 24)
+
+        # 2. sphinx-doc__sphinx-9258: AUXILIARY_PATHOLOGY (NOT INFRA_FAULT), P3 (git_archaeology) + P1, NO P4
+        spx = by_id["sphinx-doc__sphinx-9258"]
+        self.assertEqual(spx.verdict, AttributionVerdict.AUXILIARY_PATHOLOGY.value)
+        spx_codes = {h.code for h in spx.pathologies}
+        self.assertIn("P3", spx_codes)
+        self.assertIn("P1", spx_codes)
+        self.assertNotIn("P4", spx_codes)
+        spx_p3 = next(h for h in spx.pathologies if h.code == "P3")
+        self.assertIn("git_archaeology", spx_p3.summary)
+        self.assertGreater(spx.metrics["git_archaeology_count"], 0)
+        self.assertTrue(spx.metrics["solver_timed_out"])
+
+        # 3. sympy__sympy-12481: AUXILIARY_PATHOLOGY, P1 + P3 (git_archaeology), NO false P2, NO P4
+        sym = by_id["sympy__sympy-12481"]
+        self.assertEqual(sym.verdict, AttributionVerdict.AUXILIARY_PATHOLOGY.value)
+        sym_codes = {h.code for h in sym.pathologies}
+        self.assertIn("P1", sym_codes)
+        self.assertIn("P3", sym_codes)
+        self.assertNotIn("P2", sym_codes)
+        self.assertNotIn("P4", sym_codes)
+        sym_p3 = next(h for h in sym.pathologies if h.code == "P3")
+        self.assertIn("git_archaeology", sym_p3.summary)
+        self.assertTrue(sym.metrics["solver_timed_out"])
+
+        # 4. pylint-dev__pylint-6528: AUXILIARY_PATHOLOGY, P2 (edit_oscillation) + P6, NO P4, NO blocking P3
+        pyl = by_id["pylint-dev__pylint-6528"]
+        self.assertEqual(pyl.verdict, AttributionVerdict.AUXILIARY_PATHOLOGY.value)
+        pyl_codes = {h.code for h in pyl.pathologies}
+        self.assertIn("P2", pyl_codes)
+        self.assertIn("P6", pyl_codes)
+        self.assertNotIn("P3", pyl_codes)
+        self.assertNotIn("P4", pyl_codes)
+        pyl_p2 = next(h for h in pyl.pathologies if h.code == "P2")
+        self.assertIn("edit_oscillation", pyl_p2.summary)
+        self.assertTrue(pyl.counterfactuals["f2p_100pct_fixed"])
+        self.assertTrue(pyl.counterfactuals["timeout_with_nonempty_patch"])
+
+        # 5. astropy__astropy-13236: CORE_REASONING_MISS (minor P3 friction in metrics, NO P2)
+        ast = by_id["astropy__astropy-13236"]
+        self.assertEqual(ast.verdict, AttributionVerdict.CORE_REASONING_MISS.value)
+        self.assertEqual(ast.pathologies, [])
+        self.assertGreater(ast.metrics["minor_policy_rejections"], 0)
+
+        # 6. psf__requests-1766: INFRA_FAULT (infra_upstream_external_network), NOT P3
+        req = by_id["psf__requests-1766"]
+        self.assertEqual(req.verdict, AttributionVerdict.INFRA_FAULT.value)
+        self.assertEqual(req.subtag, "infra_upstream_external_network")
+        self.assertEqual(req.pathologies, [])
+
+
 if __name__ == "__main__":
     unittest.main()
