@@ -733,5 +733,21 @@ class TokenUsageTelemetryTests(unittest.TestCase):
             self.assertEqual(cli_payload["token_usage"]["total_tokens"], 4300)
 
 
+    def test_parse_token_usage_deduplicates_stage_heartbeat_and_workflow_scopes(self) -> None:
+        full_stderr = [
+            '[TOKEN_USAGE] {"scope":"stage","stage":"locate","prompt_tokens":100,"completion_tokens":20,"total_tokens":120}',
+            '[TOKEN_USAGE] {"scope":"heartbeat","stage":"patch_and_verify","prompt_tokens":300,"completion_tokens":30,"total_tokens":330}',
+            '[TOKEN_USAGE] {"scope":"stage","stage":"patch_and_verify","prompt_tokens":500,"completion_tokens":50,"total_tokens":550}',
+            '[TOKEN_USAGE] {"scope":"workflow","prompt_tokens":600,"completion_tokens":70,"total_tokens":670}',
+        ]
+        self.assertEqual(parse_token_usage([], full_stderr), (600, 70, 670))
+
+        timeout_stderr = [
+            '[TOKEN_USAGE] {"scope":"stage","stage":"locate","prompt_tokens":100,"completion_tokens":20,"total_tokens":120}',
+            '[TOKEN_USAGE] {"scope":"heartbeat","stage":"patch_and_verify","prompt_tokens":200,"completion_tokens":25,"total_tokens":225}',
+            '[TOKEN_USAGE] {"scope":"heartbeat","stage":"patch_and_verify","prompt_tokens":450,"completion_tokens":40,"total_tokens":490}',
+        ]
+        self.assertEqual(parse_token_usage([], timeout_stderr), (550, 60, 610))
+
 if __name__ == "__main__":
     unittest.main()

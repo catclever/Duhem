@@ -14,6 +14,7 @@ Stratified evaluation (`--stratified --seed 42`, `profile=default`, `max_turns=1
 | **`deepseek-v4.1-flash`** | 12-Repo × 2 Tasks (`24`) | **70.8% (`17/24`)** | `73.9%` Clean Pass@1 (`17/23`); `psf__requests-5414` passes `131/131` | [2026-11 Baseline](reports/2026-11_swe_bench_verified_v3_baseline.md) |
 | **`deepseek-v4.1-flash`** | **Stratified Expansion (`48`)** | **66.7% (`32/48`)** | **`68.1%` Clean Pass@1 (`32/47`)**; `8` salvage candidates (`4` F2P-100%-fixed + `5` timeouts with patches) | [2026-12 48-Task & Forensics Report](reports/2026-12_swe_bench_verified_48tasks_and_forensics.md) |
 | **`hy4`** | 12-Repo Stratified (`12`) | **41.7% (`5/12`)** | **`5/5` (`100%`)** when emitting a patch; all `7` failures flagged **`P3 + P1`** (git archaeology + zero-edit `720s` stalls) | [2026-12 Forensics Compare](reports/2026-12_swe_bench_verified_48tasks_and_forensics.md) |
+| **`deepseek-v4.1-flash` + Layer 3** | **`v1_stress_12` Stress Probes (`12`)** | **41.7% (`5/12`)** | **`+16.7pp` vs Baseline (`25.0% -> 41.7%`)**; `12/12` token telemetry (`673k` avg) | [2026-12 v1_stress_12 A/B Report](reports/2026-12_v1_stress_12_ab_validation.md) |
 
 ## Ecosystem Integration
 

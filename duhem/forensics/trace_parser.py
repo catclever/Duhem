@@ -272,12 +272,10 @@ def parse_token_usage(
 
     Returns `(None, None, None)` when no valid token telemetry events exist (legacy logs).
     """
-    found_any = False
-    saw_prompt = False
-    saw_completion = False
-    prompt_sum = 0
-    completion_sum = 0
-    total_sum = 0
+    workflow_records: list[tuple[int | None, int | None, int]] = []
+    stage_records: dict[str, tuple[int | None, int | None, int]] = {}
+    heartbeat_records: dict[str, tuple[int | None, int | None, int]] = {}
+    unscoped_records: list[tuple[int | None, int | None, int]] = []
 
     for raw_line in stdout_lines + stderr_lines:
         clean_line = eval_specs.strip_ansi(raw_line).strip()
@@ -325,17 +323,39 @@ def parse_token_usage(
             continue
 
         rec_total = t_val if t_val is not None else ((p_val or 0) + (c_val or 0))
-        found_any = True
-        if p_val is not None:
-            saw_prompt = True
-            prompt_sum += p_val
-        if c_val is not None:
-            saw_completion = True
-            completion_sum += c_val
-        total_sum += rec_total
+        rec = (p_val, c_val, rec_total)
+        scope = str(obj.get("scope") or "").strip().lower() if obj is not None else ""
+        stage_name = str(obj.get("stage") or "").strip().lower() if obj is not None else ""
+        if scope == "workflow":
+            workflow_records.append(rec)
+        elif scope == "stage" and stage_name:
+            stage_records[stage_name] = rec
+        elif scope == "heartbeat" and stage_name:
+            heartbeat_records[stage_name] = rec
+        else:
+            unscoped_records.append(rec)
 
-    if not found_any:
+    selected: list[tuple[int | None, int | None, int]]
+    if workflow_records:
+        selected = [workflow_records[-1]]
+    elif stage_records or heartbeat_records:
+        selected = []
+        for s_name in dict.fromkeys(list(stage_records.keys()) + list(heartbeat_records.keys())):
+            if s_name in stage_records:
+                selected.append(stage_records[s_name])
+            else:
+                selected.append(heartbeat_records[s_name])
+        selected.extend(unscoped_records)
+    else:
+        selected = unscoped_records
+
+    if not selected:
         return None, None, None
+    saw_prompt = any(r[0] is not None for r in selected)
+    saw_completion = any(r[1] is not None for r in selected)
+    prompt_sum = sum(r[0] for r in selected if r[0] is not None)
+    completion_sum = sum(r[1] for r in selected if r[1] is not None)
+    total_sum = sum(r[2] for r in selected)
     return (
         prompt_sum if saw_prompt else None,
         completion_sum if saw_completion else None,
