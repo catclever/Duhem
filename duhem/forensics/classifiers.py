@@ -71,7 +71,8 @@ _WS_OR_HTTP_RE = re.compile(
     r"HTTP\s*(?:401|429|500|502|503|504|529)\b|"
     r"\b(?:401\s+Unauthorized|429\s+Too\s+Many\s+Requests|500\s+Internal\s+Server\s+Error|"
     r"502\s+Bad\s+Gateway|503\s+Service\s+Unavailable|504\s+Gateway\s+Timeout|529\s+Overloaded)\b|"
-    r"status(?:_code)?\s*[:=]\s*(?:401|429|500|502|503|504|529)\b)",
+    r"LLM\s+API\s+Failure|API\s+request\s+failed\s+with\s+status\s+(?:401|402|429|500|502|503|504|529)\b|"
+    r"status(?:_code)?(?:\s*[:=]|\s+)(?:401|402|429|500|502|503|504|529)\b)",
     re.IGNORECASE,
 )
 

@@ -347,6 +347,24 @@ class ResolvedAndInfraGateTests(unittest.TestCase):
         self.assertEqual(req_autopsy.verdict, AttributionVerdict.CORE_REASONING_MISS.value)
 
 
+    def test_upstream_429_llm_api_failure_is_classified_as_infra_fault(self) -> None:
+        trace = InstanceTrace(
+            instance_id="astropy__astropy-14309",
+            repo="astropy/astropy",
+            resolved=False,
+            solver_rc=1,
+            phases_seen=["locate"],
+            stderr_lines=[
+                "Error: LLM API Failure - API request failed with status 429",
+                "Error: Agent execution failed: Error: LLM API Failure - API request failed with status 429",
+            ],
+        )
+        autopsy = classify_instance(trace)
+        self.assertEqual(autopsy.verdict, AttributionVerdict.INFRA_FAULT.value)
+        self.assertEqual(autopsy.subtag, "infra_ws_or_transport")
+        self.assertEqual(autopsy.pathologies, [])
+
+
 class PathologyClassifiersAndPrecedenceTests(unittest.TestCase):
     def test_p1_phase_funnel_stall_variants(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
